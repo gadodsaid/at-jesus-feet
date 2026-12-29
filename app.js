@@ -66,6 +66,124 @@ let sessionGen=0; // يبطل نبضات الحضور بعد الخروج
 const busyActions=new Set();
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;render(true)});
 function persist(){try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){}}
+/* ---------- إشعارات OneSignal الفورية ---------- */
+const ONESIGNAL_APP_ID='3ff4f560-d425-4529-8902-74e48b778537';
+const PUSH_KEY_STORAGE='at-jesus-feet-onesignal-rest-key';
+const PUSH_DISMISS_KEY='at-jesus-feet-push-dismissed';
+let pushState='unknown'; // unknown|unsupported|default|granted|denied|subscribed
+let oneSignalReady=null;
+function serviceTag(svc){return 'service_'+SERVICES.indexOf(svc)}
+function pushSupported(){return 'Notification' in window&&'serviceWorker' in navigator&&'PushManager' in window}
+function initOneSignal(){
+ if(oneSignalReady)return oneSignalReady;
+ oneSignalReady=new Promise(resolve=>{
+  if(!pushSupported()){pushState='unsupported';resolve(null);return}
+  window.OneSignalDeferred=window.OneSignalDeferred||[];
+  window.OneSignalDeferred.push(async OneSignal=>{
+   try{
+    await OneSignal.init({appId:ONESIGNAL_APP_ID,serviceWorkerPath:'/at-jesus-feet/OneSignalSDKWorker.js',serviceWorkerParam:{scope:'/at-jesus-feet/'},allowLocalhostAsSecureOrigin:true});
+    refreshPushState(OneSignal);
+    if(OneSignal.User&&OneSignal.User.PushSubscription&&OneSignal.User.PushSubscription.addEventListener)
+     OneSignal.User.PushSubscription.addEventListener('change',()=>{refreshPushState(OneSignal);render(true)});
+    resolve(OneSignal);
+   }catch(e){resolve(null)}
+  });
+  // إن لم يُحمَّل SDK (دون اتصال) لا نعلّق الواجهة
+  setTimeout(()=>resolve(window.OneSignal||null),8000);
+ });
+ return oneSignalReady;
+}
+function refreshPushState(OS){
+ try{
+  const opted=OS&&OS.User&&OS.User.PushSubscription&&OS.User.PushSubscription.optedIn;
+  if(opted)pushState='subscribed';
+  else if('Notification' in window)pushState=Notification.permission;
+ }catch(e){}
+ return pushState;
+}
+async function tagPushSubscription(){
+ const m=me();if(!m)return false;
+ const OS=await initOneSignal();if(!OS)return false;
+ try{
+  if(OS.login)await OS.login(String(m.code));
+  const tags={member_code:String(m.code),role:isPastor()?'pastor':'member'};
+  SERVICES.forEach(svc=>{tags[serviceTag(svc)]=(!isPastor()&&m.services.includes(svc))?'1':'0'});
+  if(OS.User&&OS.User.addTags)await OS.User.addTags(tags);
+  return true;
+ }catch(e){return false}
+}
+async function enablePush(btn){
+ if(!pushSupported()){toast('هذا المتصفح لا يدعم الإشعارات الفورية. جرّب Chrome.','err');return}
+ const OS=await initOneSignal();
+ if(!OS){toast('تعذّر تحميل خدمة الإشعارات الآن. تحقق من الاتصال وحاول مجددًا.','err');return}
+ try{
+  const granted=await OS.Notifications.requestPermission();
+  if(!granted&&Notification.permission!=='granted'){
+   refreshPushState(OS);render(true);
+   toast('لم يُسمح بالإشعارات. فعّلها من إعدادات المتصفح لهذا الموقع.','warn');return;
+  }
+  if(OS.User&&OS.User.PushSubscription&&OS.User.PushSubscription.optIn)await OS.User.PushSubscription.optIn();
+  await tagPushSubscription();
+  refreshPushState(OS);
+  try{localStorage.removeItem(PUSH_DISMISS_KEY)}catch(e){}
+  render(true);
+  toast('تم تفعيل الإشعارات الفورية على هذا الجهاز.');
+ }catch(e){toast('تعذّر تفعيل الإشعارات الفورية الآن.','err')}
+}
+function pushBannerHTML(){
+ if(pushState==='subscribed'||pushState==='unsupported')return '';
+ try{if(localStorage.getItem(PUSH_DISMISS_KEY)==='1')return ''}catch(e){}
+ return `<div class="pushBanner"><span>فعّل الإشعارات الفورية لتصلك إشعارات الراعي حتى والتطبيق مطفي.</span><span class="row"><button class="primary" id="enablePushBtn">تفعيل الإشعارات الفورية</button><button class="small" id="dismissPushBtn">لاحقًا</button></span></div>`;
+}
+function pushSettingsHTML(){
+ const labels={subscribed:'مفعّلة على هذا الجهاز ✓',granted:'مسموحة، اضغط التفعيل لإتمام الاشتراك',denied:'محظورة من المتصفح — فعّلها من إعدادات المتصفح لهذا الموقع',default:'غير مفعّلة بعد',unsupported:'هذا المتصفح لا يدعمها — جرّب Chrome',unknown:'جارٍ التحقق…'};
+ let html=`<div class="card"><h3>الإشعارات الفورية</h3><p class="sub">الحالة: ${labels[pushState]||labels.unknown}</p>
+ ${pushState!=='subscribed'&&pushState!=='unsupported'?'<button class="primary" id="enablePushBtn2">تفعيل الإشعارات الفورية</button>':''}</div>`;
+ if(isPastor()){
+  const hasKey=!!getPushRestKey();
+  html+=`<div class="card"><h3>مفتاح إرسال الإشعارات الفورية (للراعي)</h3>
+  <p class="note">يُحفظ على هذا الجهاز فقط ولا يُرسل مع بيانات التطبيق المتزامنة. ${hasKey?'المفتاح محفوظ على هذا الجهاز ✓':'لم يُحفظ مفتاح بعد؛ الإشعارات تُحفظ داخل التطبيق فقط.'}</p>
+  <label>مفتاح OneSignal REST API<input id="pushRestKey" type="password" autocomplete="off" placeholder="${hasKey?'•••••••• (محفوظ)':'الصق المفتاح هنا'}"></label>
+  <div class="row"><button class="primary" id="savePushKeyBtn" style="width:auto">حفظ المفتاح على هذا الجهاز</button>${hasKey?'<button class="danger small" id="delPushKeyBtn">حذف المفتاح</button>':''}</div></div>`;
+ }
+ return html;
+}
+function getPushRestKey(){try{return localStorage.getItem(PUSH_KEY_STORAGE)||''}catch(e){return ''}}
+async function sendPushNotification(target,text){
+ const key=getPushRestKey();
+ if(!key)return {ok:false,reason:'no-key'};
+ const body={app_id:ONESIGNAL_APP_ID,target_channel:'push',
+  headings:{en:'عند قدمي يسوع',ar:'عند قدمي يسوع'},
+  contents:{en:text,ar:text},
+  url:'https://gadodsaid.github.io/at-jesus-feet/'};
+ if(target==='الكل')body.included_segments=['Subscribed Users'];
+ else body.filters=[{field:'tag',key:serviceTag(target),relation:'=',value:'1'}];
+ try{
+  const r=await fetch('https://api.onesignal.com/notifications?c=push',{method:'POST',
+   headers:{'Content-Type':'application/json','Authorization':'Key '+key},body:JSON.stringify(body)});
+  const data=await r.json().catch(()=>({}));
+  if(r.ok&&(data.id||data.recipients!==undefined))return {ok:true,recipients:data.recipients};
+  return {ok:false,reason:'api',detail:(data.errors&&JSON.stringify(data.errors))||('HTTP '+r.status)};
+ }catch(e){return {ok:false,reason:'network'}}
+}
+function bindPushButtons(){
+ ['enablePushBtn','enablePushBtn2'].forEach(id=>{
+  const b=document.getElementById(id);
+  if(b)b.onclick=()=>guard(id,b,()=>enablePush(b));
+ });
+ const d=document.getElementById('dismissPushBtn');
+ if(d)d.onclick=()=>{try{localStorage.setItem(PUSH_DISMISS_KEY,'1')}catch(e){}render(true)};
+ const saveKey=document.getElementById('savePushKeyBtn');
+ if(saveKey)saveKey.onclick=()=>{
+  const v=document.getElementById('pushRestKey').value.trim();
+  if(!v){toast('الصق المفتاح أولًا.','err');return}
+  try{localStorage.setItem(PUSH_KEY_STORAGE,v)}catch(e){}
+  toast('حُفظ المفتاح على هذا الجهاز فقط.');render(true);
+ };
+ const delKey=document.getElementById('delPushKeyBtn');
+ if(delKey)delKey.onclick=()=>{try{localStorage.removeItem(PUSH_KEY_STORAGE)}catch(e){}toast('حُذف المفتاح من هذا الجهاز.');render(true)};
+}
+
 /* ---------- المزامنة والدمج ---------- */
 async function pullRemote(){
  try{
@@ -363,7 +481,7 @@ function render(preserve){
  else if(cur.screen==='joined')html=isPastor()?joinedHTML():homeHTML();
  else if(cur.screen==='settings')html=settingsHTML();
  else html=homeHTML();
- app.innerHTML=html;bind(cur);restoreInputs(savedInputs);
+ app.innerHTML=pushBannerHTML()+html;bind(cur);bindPushButtons();restoreInputs(savedInputs);
 }
 function backBtn(){return stack.length>1?`<button class="back" id="backBtn">→ رجوع</button>`:''}
 function loginHTML(){return `<div class="auth">${logoSVG(110)}<h1>عند قدمي يسوع</h1><p class="sub">الكنيسة المعمدانية الإنجيلية — باب السباع</p><h2>تنظيم خدمة الكنيسة</h2>
@@ -395,13 +513,13 @@ function bindAuth(){
   const now=nowISO();
   if(db.pastor&&db.pastor.code===code&&db.pastor.pin===pin){
    db.pastor.lastLogin=now;db.pastor.lastSeen=now;db.pastor.presenceAt=now;db.session={type:'pastor',pin:pin};
-   await save();stack=[{screen:'home'}];viewMonth=null;render();toast('أهلًا بك، تم الدخول بنجاح.');return;
+   await save();stack=[{screen:'home'}];viewMonth=null;render();tagPushSubscription();toast('أهلًا بك، تم الدخول بنجاح.');return;
   }
   const mem=db.members.find(x=>x.code===code&&x.pin===pin);
   if(mem){
    if(!mem.joinedAt)mem.joinedAt=now;
    mem.lastLogin=now;mem.lastSeen=now;mem.presenceAt=now;db.session={type:'member',id:mem.id,pin:pin};
-   await save();stack=[{screen:'home'}];viewMonth=null;render();toast('أهلًا بك، تم الدخول بنجاح.');return;
+   await save();stack=[{screen:'home'}];viewMonth=null;render();tagPushSubscription();toast('أهلًا بك، تم الدخول بنجاح.');return;
   }
   const err2=document.getElementById('authErr');
   if(!pulled.ok&&!db.pastor){
@@ -546,6 +664,7 @@ function settingsHTML(){
  return `<h2>الإعدادات</h2><div class="card"><b>${esc(m.name)}</b><div class="sub">${isPastor()?'الراعي — مشرف رئيسي':'عضو'} · رقم التعريف: ${esc(m.code)}</div>
  ${!isPastor()?`<div class="sub">خدماتي: ${m.services.length?m.services.map(esc).join('، '):'—'}</div>`:''}
  <div class="sub">${presenceHTML(m)}</div></div>
+ ${pushSettingsHTML()}
  <div class="card"><h3>تغيير الرمز الشخصي</h3>
  <label>الرمز الحالي<input id="curPin" type="password" maxlength="30" autocomplete="current-password"></label>
  <label>الرمز الجديد<input id="newPin" type="password" maxlength="30" autocomplete="new-password"></label>
@@ -648,7 +767,12 @@ function bind(cur){
   if(!text){if(nerr)nerr.textContent='اكتب نص الإشعار أولًا.';toast('اكتب نص الإشعار أولًا.','err');return}
   await syncFromRemote();
   db.notifications.push({id:uid(),target:target,text:text,at:nowISO(),replies:[]});
-  await saveAndReport(send,'تم إرسال الإشعار بنجاح.');render();
+  await saveAndReport(send,'تم إرسال الإشعار بنجاح.');
+  const pushRes=await sendPushNotification(target,text);
+  if(pushRes.ok)toast('وصل الإشعار الفوري إلى المشتركين.');
+  else if(pushRes.reason==='no-key')toast('حُفظ الإشعار داخل التطبيق. تفعيل الدفع الفوري يحتاج حفظ مفتاح OneSignal في الإعدادات.','warn');
+  else toast('حُفظ الإشعار داخل التطبيق، لكن تعذّر إرساله فوريًا الآن.','warn');
+  render();
  });
  document.querySelectorAll('[data-reply]').forEach(el=>el.onclick=()=>guard('reply'+el.dataset.reply,el,async()=>{
   const input=document.getElementById('reply-'+el.dataset.reply);
@@ -721,6 +845,7 @@ async function heartbeat(){
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){syncFromRemote();heartbeat()}});
 window.addEventListener('online',()=>{syncFromRemote()});
 render();
+initOneSignal().then(async OS=>{if(OS){refreshPushState(OS);if(pushState==='subscribed')await tagPushSubscription();render(true)}});
 syncFromRemote();
 setInterval(()=>{
  const cur=stack[stack.length-1];
