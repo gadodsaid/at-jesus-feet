@@ -1,5 +1,5 @@
-const C='at-jesus-feet-v14';
-const ASSETS=['.','index.html','styles.css?v=14','app.js?v=14','manifest.webmanifest','icons/icon-96.png','icons/icon-144.png','icons/icon-192.png','icons/icon-384.png','icons/icon-512.png','icons/maskable-512.png','icons/apple-touch-icon.png','icons/favicon.ico','icons/favicon-32.png','icons/favicon-16.png'];
+const C='at-jesus-feet-v15';
+const ASSETS=['.','index.html','styles.css?v=15','app.js?v=15','manifest.webmanifest','icons/icon-96.png','icons/icon-144.png','icons/icon-192.png','icons/icon-384.png','icons/icon-512.png','icons/maskable-512.png','icons/apple-touch-icon.png','icons/favicon.ico','icons/favicon-32.png','icons/favicon-16.png'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(C).then(c=>c.addAll(ASSETS)).then(()=>self.skipWaiting()))});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});
 self.addEventListener('fetch',e=>{

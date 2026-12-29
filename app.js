@@ -1,5 +1,5 @@
 const KEY='at-jesus-feet-v1';
-const APP_VERSION=4; // بصمة الإصدار الظاهرة: تزداد واحدًا مع كل تحديث
+const APP_VERSION=5; // بصمة الإصدار الظاهرة: تزداد واحدًا مع كل تحديث
 const APP_MARK='B.C.H'; // Baptist Church Homs
 function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d/g,d=>'٠١٢٣٤٥٦٧٨٩'[d])+' · '+APP_MARK}
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}</footer>`}
@@ -96,6 +96,11 @@ const PUSH_KEY_STORAGE='at-jesus-feet-onesignal-rest-key';
 const PUSH_DISMISS_KEY='at-jesus-feet-push-dismissed';
 let pushState=('Notification' in window&&'serviceWorker' in navigator&&'PushManager' in window)?Notification.permission:'unsupported'; // default|granted|denied|subscribed|unsupported — يظهر دائمًا بحالته
 let pushError='';
+let pushLinkState=''; // '' لم يُتحقق بعد | 'linked' مرتبط برقم التعريف والخدمات | 'failed' فشل الربط وسببه في pushLinkError
+let pushLinkError='';
+let pushLinkSignature=''; // آخر ربط ناجح (رقم التعريف+الصفة+الخدمات) حتى لا نكرر الوسوم بلا داعٍ
+const PUSH_RESULT_STORAGE='at-jesus-feet-last-push-result';
+let lastPushResult=null;try{lastPushResult=JSON.parse(localStorage.getItem(PUSH_RESULT_STORAGE)||'null')}catch(e){}
 let oneSignalReady=null; // وعد التهيئة الجارية فقط؛ الفشل لا يُحفظ أبدًا حتى تنجح إعادة المحاولة
 let oneSignalInstance=null;
 function serviceTag(svc){let h=0;const str=String(svc);for(let i=0;i<str.length;i++)h=((h<<5)-h+str.charCodeAt(i))|0;return 'service_'+(h>>>0).toString(36)}
@@ -148,7 +153,7 @@ async function initOneSignalOnce(){
  pushError='';
  refreshPushState(OneSignal);
  if(OneSignal.User&&OneSignal.User.PushSubscription&&OneSignal.User.PushSubscription.addEventListener)
-  OneSignal.User.PushSubscription.addEventListener('change',()=>{refreshPushState(OneSignal);render(true)});
+  OneSignal.User.PushSubscription.addEventListener('change',async()=>{refreshPushState(OneSignal);if(pushState==='subscribed'&&me())await tagPushSubscription();render(true)});
  return OneSignal;
 }
 function initOneSignal(){
@@ -181,16 +186,54 @@ function refreshPushState(OS){
  }catch(e){}
  return pushState;
 }
-async function tagPushSubscription(){
- const m=me();if(!m)return false;
- const OS=await initOneSignal();if(!OS)return false;
+function pushSignature(m){return [String(m.code),isPastor()?'pastor':'member',(m.services||[]).slice().sort().join('|'),servicesList().join('|')].join('::')}
+async function waitForPushSubscription(OS,timeoutMs){
+ // الاشتراك يكتمل بشكل غير متزامن بعد optIn؛ لا نحكم بالفشل ولا نربط الوسوم قبل ظهوره فعلًا
+ const deadline=Date.now()+(timeoutMs||10000);
+ while(Date.now()<deadline){
+  const sub=OS&&OS.User&&OS.User.PushSubscription;
+  if(sub&&sub.optedIn&&(sub.id||sub.token))return true;
+  if(sub&&sub.optedIn&&Date.now()>deadline-8000&&sub.id===undefined&&sub.token===undefined)return true;
+  await new Promise(r=>setTimeout(r,400));
+ }
+ const sub=OS&&OS.User&&OS.User.PushSubscription;
+ return !!(sub&&sub.optedIn);
+}
+async function tagPushSubscription(force){
+ const m=me();if(!m)return {ok:false,reason:'no-session'};
+ const OS=await initOneSignal();
+ if(!OS){pushLinkState='failed';pushLinkError=pushError||'تعذّر تحميل خدمة الإشعارات.';return {ok:false,reason:'no-sdk',error:pushLinkError}}
+ refreshPushState(OS);
+ if(pushState!=='subscribed'){
+  // لا نربط رقم التعريف والوسوم بمستخدم مجهول قبل اكتمال الاشتراك، وإلا ضاع الربط
+  return {ok:false,reason:'not-subscribed'};
+ }
+ const sig=pushSignature(m);
+ if(!force&&pushLinkState==='linked'&&pushLinkSignature===sig)return {ok:true,cached:true};
  try{
-  if(OS.login)await OS.login(String(m.code));
+  if(!OS.login)throw new Error('مكتبة الإشعارات لا تدعم ربط رقم التعريف (login).');
+  await OS.login(String(m.code));
   const tags={member_code:String(m.code),role:isPastor()?'pastor':'member'};
   servicesList().forEach(svc=>{tags[serviceTag(svc)]=(m.services&&m.services.includes(svc))?'1':'0'});
-  if(OS.User&&OS.User.addTags)await OS.User.addTags(tags);
-  return true;
- }catch(e){return false}
+  if(!OS.User||!OS.User.addTags)throw new Error('مكتبة الإشعارات لا تدعم الوسوم (addTags).');
+  await OS.User.addTags(tags);
+  // تحقق فعلي من الربط إن أتاحته المكتبة، بدل افتراض النجاح
+  const ext=OS.User.externalId;
+  if(ext!==undefined&&ext!==null&&String(ext)!==String(m.code))
+   throw new Error('لم يثبت ربط رقم التعريف: المسجّل عند خدمة الإشعارات «'+ext+'» بدل «'+m.code+'».');
+  if(OS.User.getTags){
+   const got=await OS.User.getTags();
+   if(got&&got.member_code!==undefined&&String(got.member_code)!==String(m.code))
+    throw new Error('لم تثبت وسوم الخدمات عند خدمة الإشعارات.');
+  }
+  pushLinkState='linked';pushLinkError='';pushLinkSignature=sig;
+  return {ok:true};
+ }catch(e){
+  pushLinkState='failed';pushLinkSignature='';
+  pushLinkError=(e&&e.message)?e.message:String(e);
+  console.error('[push-link]',e);
+  return {ok:false,reason:'link',error:pushLinkError};
+ }
 }
 async function enablePush(btn){
  if('Notification' in window&&Notification.permission==='denied'){pushState='denied';render(true);toast('الإشعارات محظورة من إعدادات المتصفح لهذا الموقع. فعّلها من إعدادات الموقع في المتصفح ثم اضغط إعادة التفعيل.','err');return}
@@ -205,13 +248,15 @@ async function enablePush(btn){
    toast('لم يُسمح بالإشعارات. فعّلها من إعدادات المتصفح لهذا الموقع.','warn');return;
   }
   if(OS.User&&OS.User.PushSubscription&&OS.User.PushSubscription.optIn)await OS.User.PushSubscription.optIn();
-  const opted=OS.User&&OS.User.PushSubscription&&OS.User.PushSubscription.optedIn;
-  if(!opted){refreshPushState(OS);render(true);toast('سُمح بالإشعارات لكن لم يكتمل الاشتراك. اضغط التفعيل مرة أخرى.','warn');return}
-  await tagPushSubscription();
+  const opted=await waitForPushSubscription(OS,12000);
+  if(!opted){refreshPushState(OS);pushError='سُمح بالإشعارات لكن لم يكتمل الاشتراك عند خدمة الإشعارات خلال المهلة.';render(true);toast(pushError+' اضغط إعادة التفعيل.','warn');return}
+  const link=await tagPushSubscription(true);
   refreshPushState(OS);
   try{localStorage.removeItem(PUSH_DISMISS_KEY)}catch(e){}
   render(true);
-  toast('تم تفعيل الإشعارات الفورية على هذا الجهاز.');
+  if(!link.ok){toast('الاشتراك تم، لكن فشل ربطه برقم تعريفك وخدماتك: '+(link.error||pushLinkError||'')+' اضغط إعادة التفعيل.','err');return}
+  pushError='';
+  toast('تم تفعيل الإشعارات الفورية وربطها برقم تعريفك وخدماتك ✓');
  }catch(e){pushError=(e&&e.message)?e.message:String(e);console.error('[push]',e);toast('تعذّر تفعيل الإشعارات الفورية: '+pushError,'err');render(true)}
 }
 function pushBannerHTML(){
@@ -224,39 +269,84 @@ function pushBannerHTML(){
   default:['فعّل الإشعارات الفورية لتصلك إشعارات الراعي حتى والتطبيق مطفي.','تفعيل الإشعارات الفورية']
  };
  const st=states[pushState]||states.default;
- return `<div class="pushBanner"><span>${st[0]}${pushError&&pushState!=='subscribed'?'<br><span class="pushErr">آخر خطأ: '+esc(pushError)+'</span>':''}</span><span class="row"><button class="primary" id="enablePushBtn">${st[1]}</button></span></div>`;
+ let main=st[0],btn=st[1];
+ if(pushState==='subscribed'&&pushLinkState==='linked')main='الإشعارات الفورية مفعّلة ومرتبطة برقم تعريفك وخدماتك على هذا الجهاز ✓';
+ else if(pushState==='subscribed'&&pushLinkState==='failed'){main='الإشعارات مفعّلة على الجهاز، لكن ربطها برقم تعريفك وخدماتك فشل، فلن تصلك الإشعارات الخاصة أو إشعارات خدمتك.';btn='إعادة ربط الإشعارات الفورية'}
+ else if(pushState==='subscribed')main='الإشعارات الفورية مفعّلة على هذا الجهاز، وجارٍ التحقق من ربطها برقم تعريفك وخدماتك…';
+ const errText=pushLinkState==='failed'&&pushLinkError?pushLinkError:pushError;
+ return `<div class="pushBanner"><span>${main}${errText?'<br><span class="pushErr">سبب الفشل: '+esc(errText)+'</span>':''}</span><span class="row"><button class="primary" id="enablePushBtn">${btn}</button></span></div>`;
 }
 function pushSettingsHTML(){
  const labels={subscribed:'مفعّلة على هذا الجهاز ✓',granted:'مسموحة، اضغط التفعيل لإتمام الاشتراك',denied:'محظورة من المتصفح — فعّلها من إعدادات المتصفح لهذا الموقع',default:'غير مفعّلة بعد',unsupported:'هذا المتصفح لا يدعمها — جرّب Chrome',unknown:'جارٍ التحقق…'};
- let html=`<div class="card"><h3>الإشعارات الفورية</h3><p class="sub">الحالة: ${labels[pushState]||labels.unknown}</p>${pushError&&pushState!=='subscribed'?`<p class="err">آخر خطأ: ${esc(pushError)}</p>`:''}
- <button class="primary" id="enablePushBtn2">${pushState==='subscribed'?'إعادة تفعيل الإشعارات الفورية':'تفعيل الإشعارات الفورية'}</button></div>`;
+ const linkLabel=pushState!=='subscribed'?'غير مرتبط بعد':pushLinkState==='linked'?'مرتبط برقم تعريفك وخدماتك ✓':pushLinkState==='failed'?'فشل الربط برقم تعريفك وخدماتك':'جارٍ التحقق من الربط…';
+ const errText2=pushLinkState==='failed'&&pushLinkError?pushLinkError:pushError;
+ let html=`<div class="card"><h3>الإشعارات الفورية</h3><p class="sub">الحالة: ${labels[pushState]||labels.unknown}</p><p class="sub">الربط: ${linkLabel}</p>${errText2?`<p class="err">سبب الفشل: ${esc(errText2)}</p>`:''}
+ <button class="primary" id="enablePushBtn2">${pushState==='subscribed'?(pushLinkState==='failed'?'إعادة ربط الإشعارات الفورية':'إعادة تفعيل الإشعارات الفورية'):'تفعيل الإشعارات الفورية'}</button></div>`;
  if(isPastor()){
   const hasKey=!!getPushRestKey();
   html+=`<div class="card"><h3>مفتاح إرسال الإشعارات الفورية (للراعي)</h3>
   <p class="note">يُحفظ على هذا الجهاز فقط ولا يُرسل مع بيانات التطبيق المتزامنة. ${hasKey?'المفتاح محفوظ على هذا الجهاز ✓':'لم يُحفظ مفتاح بعد؛ الإشعارات تُحفظ داخل التطبيق فقط.'}</p>
   <label>مفتاح OneSignal REST API<input id="pushRestKey" type="password" autocomplete="off" placeholder="${hasKey?'•••••••• (محفوظ)':'الصق المفتاح هنا'}"></label>
-  <div class="row"><button class="primary" id="savePushKeyBtn" style="width:auto">حفظ المفتاح على هذا الجهاز</button>${hasKey?'<button class="danger small" id="delPushKeyBtn">حذف المفتاح</button>':''}</div></div>`;
+  <div class="row"><button class="primary" id="savePushKeyBtn" style="width:auto">حفظ المفتاح على هذا الجهاز</button>${hasKey?'<button class="danger small" id="delPushKeyBtn">حذف المفتاح</button><button class="small" id="testPushBtn">إرسال إشعار تجريبي لنفسي</button>':''}</div>
+  ${lastPushResult?`<p class="${lastPushResult.ok?'sub':'err'}">نتيجة آخر إرسال فوري (${fmtDate(lastPushResult.at)}): ${esc(lastPushResult.text)}</p>`:''}</div>`;
  }
  return html;
 }
 function getPushRestKey(){try{return localStorage.getItem(PUSH_KEY_STORAGE)||''}catch(e){return ''}}
+function recordPushResult(ok,text){
+ lastPushResult={ok:!!ok,text:text,at:nowISO()};
+ try{localStorage.setItem(PUSH_RESULT_STORAGE,JSON.stringify(lastPushResult))}catch(e){}
+ return lastPushResult;
+}
+function cleanPushKey(v){
+ return String(v||'').trim().replace(/^["']|["']$/g,'').replace(/^(Key|Basic|Bearer)\s+/i,'').trim();
+}
 async function sendPushNotification(target,text,personCode){
- const key=getPushRestKey();
- if(!key)return {ok:false,reason:'no-key'};
- const body={app_id:ONESIGNAL_APP_ID,target_channel:'push',
+ const key=cleanPushKey(getPushRestKey());
+ if(!key)return {ok:false,reason:'no-key',detail:'لا مفتاح إرسال محفوظ على هذا الجهاز.'};
+ if(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(key))
+  return {ok:false,reason:'bad-key',detail:'المحفوظ يشبه معرّف التطبيق (App ID) لا مفتاح REST API. احفظ مفتاح REST API من لوحة OneSignal.'};
+ const body={app_id:ONESIGNAL_APP_ID,
   headings:{en:'عند قدمي يسوع',ar:'عند قدمي يسوع'},
   contents:{en:text,ar:text},
   url:'https://gadodsaid.github.io/at-jesus-feet/'};
- if(personCode)body.filters=[{field:'tag',key:'member_code',relation:'=',value:String(personCode)}];
- else if(target==='الكل')body.included_segments=['Subscribed Users'];
- else body.filters=[{field:'tag',key:serviceTag(target),relation:'=',value:'1'}];
- try{
+ if(personCode){
+  // الخاص برقم التعريف نفسه (external_id) لا بوسم، وهو الأوثق
+  body.include_aliases={external_id:[String(personCode)]};
+  body.target_channel='push';
+ }else if(target==='الكل'){
+  body.included_segments=['Total Subscriptions'];
+ }else{
+  body.filters=[{field:'tag',key:serviceTag(target),relation:'=',value:'1'}];
+ }
+ const post=async b=>{
   const r=await fetch('https://api.onesignal.com/notifications?c=push',{method:'POST',
-   headers:{'Content-Type':'application/json','Authorization':'Key '+key},body:JSON.stringify(body)});
+   headers:{'Content-Type':'application/json','Authorization':'Key '+key},body:JSON.stringify(b)});
   const data=await r.json().catch(()=>({}));
-  if(r.ok&&(data.id||data.recipients!==undefined))return {ok:true,recipients:data.recipients};
-  return {ok:false,reason:'api',detail:(data.errors&&JSON.stringify(data.errors))||('HTTP '+r.status)};
- }catch(e){return {ok:false,reason:'network'}}
+  return {r:r,data:data};
+ };
+ try{
+  let {r,data}=await post(body);
+  // تطبيقات قديمة اسم شريحتها Subscribed Users؛ نعيد المحاولة بها عند رفض الاسم
+  const errStr=JSON.stringify(data.errors||'');
+  if(!r.ok&&body.included_segments&&/segment/i.test(errStr)){
+   body.included_segments=['Subscribed Users'];
+   ({r,data}=await post(body));
+  }
+  if(r.ok&&data.id)return {ok:true,recipients:(typeof data.recipients==='number'?data.recipients:null),id:data.id};
+  let detail='';
+  if(data.errors){
+   detail=Array.isArray(data.errors)?data.errors.join('؛ '):JSON.stringify(data.errors);
+  }
+  if(/not subscribed|no.*subscri|invalid_aliases/i.test(detail))
+   detail='لا مشترك فوري مطابق بعد: الشخص لم يفعّل الإشعارات الفورية أو لم يكتمل ربطها برقم تعريفه. ('+detail+')';
+  else if(r.status===401||r.status===403)
+   detail='رفضت خدمة الإشعارات المفتاح (HTTP '+r.status+'). تأكد أنه مفتاح REST API لهذا التطبيق. '+detail;
+  else if(!detail)detail='HTTP '+r.status;
+  return {ok:false,reason:r.ok?'no-recipients':'api',detail:detail};
+ }catch(e){
+  return {ok:false,reason:'network',detail:'تعذّر الوصول إلى خدمة الإشعارات من هذا الجهاز: '+((e&&e.message)?e.message:String(e))};
+ }
 }
 function bindPushButtons(){
  ['enablePushBtn','enablePushBtn2'].forEach(id=>{
@@ -267,13 +357,22 @@ function bindPushButtons(){
  if(d)d.onclick=()=>{try{localStorage.setItem(PUSH_DISMISS_KEY,'1')}catch(e){}render(true)};
  const saveKey=document.getElementById('savePushKeyBtn');
  if(saveKey)saveKey.onclick=()=>{
-  const v=document.getElementById('pushRestKey').value.trim();
+  const v=cleanPushKey(document.getElementById('pushRestKey').value);
   if(!v){toast('الصق المفتاح أولًا.','err');return}
+  if(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)){toast('هذا معرّف التطبيق (App ID) لا مفتاح REST API. الصق مفتاح REST API.','err');return}
   try{localStorage.setItem(PUSH_KEY_STORAGE,v)}catch(e){toast('تعذّر حفظ المفتاح على هذا الجهاز.','err');return}
   toast('حُفظ المفتاح على هذا الجهاز فقط.');render(true);
  };
  const delKey=document.getElementById('delPushKeyBtn');
  if(delKey)delKey.onclick=()=>{try{localStorage.removeItem(PUSH_KEY_STORAGE)}catch(e){}toast('حُذف المفتاح من هذا الجهاز.');render(true)};
+ const testPush=document.getElementById('testPushBtn');
+ if(testPush)testPush.onclick=()=>guard('testPush',testPush,async()=>{
+  const m=me();if(!m)return;
+  toast('جارٍ إرسال إشعار تجريبي إليك…');
+  const res=await sendPushNotification('شخص محدد','إشعار تجريبي من تطبيق عند قدمي يسوع ✓',m.code);
+  recordPushResult(res.ok,res.ok?'نجح الإرسال التجريبي إليك'+(res.recipients!==null?' (المستلمون: '+res.recipients+')':'')+'.':'فشل الإرسال التجريبي: '+(res.detail||res.reason||''));
+  toast(lastPushResult.text,res.ok?'ok':'err');render(true);
+ });
 }
 
 /* ---------- المزامنة والدمج ---------- */
@@ -875,7 +974,8 @@ function notificationsHTML(){
  <label>إلى<select id="nTarget">${notifTargetOptions('الكل')}</select></label>
  <p class="note">الإشعار لشخص محدد خاص: لا يراه إلا أنت وذلك الشخص، وردّه يظهر لك فقط.</p>
  <label>النص<textarea id="nText" rows="3" maxlength="500"></textarea></label>
- <p class="err" id="notifErr" role="alert"></p><button class="primary" id="sendNotif">إرسال الإشعار</button></div>`:''}
+ <p class="err" id="notifErr" role="alert"></p><button class="primary" id="sendNotif">إرسال الإشعار</button>
+ ${lastPushResult?`<p class="${lastPushResult.ok?'sub':'err'}">نتيجة آخر إرسال فوري (${fmtDate(lastPushResult.at)}): ${esc(lastPushResult.text)}</p>`:''}</div>`:''}
  ${list.length?list.map(n=>{
   const replies=(n.replies||[]).filter(r=>isPastor()||r.memberId===db.session.id||r.memberId==='pastor');
   const editing=isPastor()&&editNotifId===n.id;
@@ -1179,10 +1279,10 @@ function bind(cur){
   db.notifications.push({id:uid(),target:targetPersonId?'شخص محدد':target,targetPersonId:targetPersonId,text:text,at:nowN,_u:nowN,replies:[]});
   await saveAndReport(send,targetPersonId?'تم إرسال الإشعار الخاص بنجاح.':'تم إرسال الإشعار بنجاح.');
   const pushRes=await sendPushNotification(target,text,personCode);
-  if(pushRes.ok&&pushRes.recipients===0)toast('حُفظ الإشعار، لكن لا مشتركين بالإشعارات الفورية بعد ليصلهم.','warn');
-  else if(pushRes.ok)toast('وصل الإشعار الفوري إلى المشتركين.');
-  else if(pushRes.reason==='no-key')toast('حُفظ الإشعار داخل التطبيق. تفعيل الدفع الفوري يحتاج حفظ مفتاح OneSignal في الإعدادات.','warn');
-  else toast('حُفظ الإشعار داخل التطبيق، لكن تعذّر إرساله فوريًا: '+(pushRes.detail||pushRes.reason||''),'warn');
+  const destLabel=targetPersonId?'للشخص المحدد':target==='الكل'?'للكل':'لخدمة «'+target+'»';
+  if(pushRes.ok)recordPushResult(true,'نجح الإرسال الفوري '+destLabel+(pushRes.recipients!==null?' (المستلمون: '+pushRes.recipients+')':'')+'.');
+  else recordPushResult(false,'فشل الإرسال الفوري '+destLabel+': '+(pushRes.detail||pushRes.reason||'')+' حُفظ الإشعار داخل التطبيق.');
+  toast(lastPushResult.text,pushRes.ok?'ok':'warn');
   render();
  });
  document.querySelectorAll('[data-reply]').forEach(el=>el.onclick=()=>guard('reply'+el.dataset.reply,el,async()=>{
@@ -1334,6 +1434,9 @@ function bind(cur){
   const m=me();
   if(m){m.lastSeen=new Date(Date.now()-61000).toISOString();m.presenceAt=nowISO()}
   const wasSession=db.session;db.session=null;persist();
+  // فك ربط هذا الجهاز برقم التعريف السابق حتى لا تصله إشعارات صاحبه بعد الخروج
+  pushLinkState='';pushLinkError='';pushLinkSignature='';
+  try{const OS=oneSignalInstance||await initOneSignal();if(OS&&OS.logout)await OS.logout()}catch(e){}
   authGate=null;authError='';stack=[{screen:'home'}];viewMonth=null;render();
   if(m&&wasSession)await save();
   toast('تم تسجيل الخروج.');
@@ -1358,11 +1461,13 @@ async function heartbeat(){
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){syncFromRemote();heartbeat()}});
 window.addEventListener('online',()=>{syncFromRemote()});
 render();
-initOneSignalWithRetry(2).then(async OS=>{if(OS){refreshPushState(OS);if(pushState==='subscribed')await tagPushSubscription()}render(true)});
+initOneSignalWithRetry(2).then(async OS=>{if(OS){refreshPushState(OS);if(pushState==='subscribed'&&me())await tagPushSubscription()}render(true)});
 syncFromRemote();
 setInterval(()=>{
  if(pushState!=='subscribed'&&'Notification' in window&&pushSupported()){const p=Notification.permission;if(p!==pushState){pushState=p;render(true)}}
  const cur=stack[stack.length-1];
  if(cur.screen!=='memberForm')syncFromRemote();
+ // إن غيّر الراعي خدماتي أو رقمي، يُحدَّث الربط والوسوم تلقائيًا
+ if(pushState==='subscribed'&&me())tagPushSubscription().then(r=>{if(r&&r.ok&&!r.cached)render(true)});
 },15000);
 setInterval(heartbeat,20000);
