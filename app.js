@@ -11,7 +11,7 @@ function nowISO(){return new Date().toISOString()}
 function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,10)}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function defaultServices(){return DEFAULT_SERVICES.map((name,i)=>({id:'svc-'+i,name:name,_u:null}))}
-function seed(){return {pastor:null,members:[],services:defaultServices(),deletedServices:[],settings:{churchName:'الكنيسة المعمدانية الإنجيلية — باب السباع',_u:null},schedule:{month:currentMonth(),months:{},_u:null},notifications:[],deletedMembers:[],deletedNotifs:[],deletedReplies:[],session:null,_rev:0}}
+function seed(){return {pastor:null,members:[],services:defaultServices(),deletedServices:[],settings:{churchName:'الكنيسة المعمدانية الإنجيلية — باب السباع',_u:null},schedule:{month:currentMonth(),months:{},_u:null},notifications:[],gallery:[],deletedGallery:[],deletedMembers:[],deletedNotifs:[],deletedReplies:[],session:null,_rev:0}}
 function servicesList(){return (db.services||[]).map(x=>x.name)}
 function churchName(){return (db.settings&&db.settings.churchName)||'الكنيسة المعمدانية الإنجيلية — باب السباع'}
 function currentMonth(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')}
@@ -36,6 +36,10 @@ function normalize(d){
  out.members=out.members.filter(x=>x&&x.id).map(x=>Object.assign({services:[],role:'member',joinedAt:null,lastLogin:null,lastSeen:null,presenceAt:null,notifSeenAt:null,_u:null},x,{role:x.role==='pastor'?'pastor':'member',services:Array.isArray(x.services)?x.services.filter(s=>svcNames.includes(s)):[]}));
  if(!Array.isArray(out.notifications))out.notifications=[];
  out.notifications=out.notifications.filter(n=>n&&n.id).map(n=>Object.assign({target:'الكل',targetPersonId:null,text:'',at:null,_u:null,replies:[]},n,{replies:Array.isArray(n.replies)?n.replies.filter(r=>r&&r.id):[]}));
+ if(!Array.isArray(out.gallery))out.gallery=[];
+ out.gallery=out.gallery.filter(g=>g&&g.id&&typeof g.dataUrl==='string'&&g.dataUrl.startsWith('data:image/')&&g.dataUrl.length<=600000)
+  .map(g=>({id:String(g.id),title:String(g.title||''),dataUrl:g.dataUrl,at:g.at||null,_u:g._u||g.at||null}));
+ if(!Array.isArray(out.deletedGallery))out.deletedGallery=[];
  if(!Array.isArray(out.deletedMembers))out.deletedMembers=[];
  if(!Array.isArray(out.deletedNotifs))out.deletedNotifs=[];
  if(!Array.isArray(out.deletedReplies))out.deletedReplies=[];
@@ -73,7 +77,7 @@ function load(){try{const raw=localStorage.getItem(KEY);return raw?normalize(JSO
 let db=load()||seed();
 let stack=[{screen:'home'}];
 let installPrompt=null;
-let viewMonth=null; // شهر المناوبات المعروض محليًا (للعضو لا يُحفظ مركزيًا)
+let viewMonth=null; // شهر المناسبات المعروض محليًا (للعضو لا يُحفظ مركزيًا)
 let sessionGen=0; // يبطل نبضات الحضور بعد الخروج
 let authGate=null; // null=بوابة الدخول | 'pastor'=دخول الراعي | 'member'=دخول العضو
 let authError=''; // تبقى رسالة خطأ الدخول ظاهرة رغم إعادة الرسم بالمزامنة
@@ -345,7 +349,18 @@ function mergeInto(remote){
  out.notifications=Object.values(notifMap)
   .filter(n=>{const tomb=out.deletedNotifs.find(t=>t.id===n.id);return !tomb||new Date(n.at||0)>new Date(tomb.at)})
   .sort((a,b)=>new Date(a.at||0)-new Date(b.at||0));
- // المناوبات: كل الشهور محفوظة، ولكل أحد الأحدث يغلب والردود تُدمج
+ // صور وجداول: اتحاد بالمعرّف، الأحدث يغلب، والحذف بشواهد
+ const galleryMap={};
+ (out.gallery||[]).forEach(g=>galleryMap[g.id]=g);
+ (local.gallery||[]).forEach(g=>{
+  const r=galleryMap[g.id];
+  if(!r||new Date(g._u||g.at||0)>new Date(r._u||r.at||0))galleryMap[g.id]=g;
+ });
+ out.deletedGallery=mergeTombstones(out.deletedGallery,local.deletedGallery);
+ out.gallery=Object.values(galleryMap)
+  .filter(g=>{const tomb=out.deletedGallery.find(t=>t.id===g.id);return !tomb||new Date(g._u||g.at||0)>new Date(tomb.at)})
+  .sort((a,b)=>new Date(b.at||0)-new Date(a.at||0));
+ // المناسبات: كل الشهور محفوظة، ولكل أحد الأحدث يغلب والردود تُدمج
  const localSched=local.schedule||{months:{}};
  const months={};
  const allMonths=new Set(Object.keys(out.schedule.months).concat(Object.keys(localSched.months||{})));
@@ -449,6 +464,14 @@ function me(){
  return m;
 }
 function isPastor(){return !!(db.session&&db.session.type==='pastor'&&me())}
+// خصوصية الخدمات: الراعي يرى الكل، والعضو يرى شركاءه فقط في الخدمات التي يخدم فيها
+function canSeeService(name){
+ if(isPastor())return true;
+ const m=me();return !!(m&&m.services.includes(name));
+}
+function visibleServiceMembers(name){
+ return canSeeService(name)?db.members.filter(x=>x.services.includes(name)):[];
+}
 function nav(screen,params){stack.push(Object.assign({screen:screen},params||{}));render()}
 function back(){if(stack.length>1)stack.pop();render()}
 function goTab(screen){
@@ -576,7 +599,7 @@ function render(preserve){
  }
  const cur=stack[stack.length-1];
  top.innerHTML=`<div class="brand">${logoSVG(52)}<div><div class="title">عند قدمي يسوع</div><div class="sub">${esc(churchName())}</div></div></div><div class="who"><div>${esc(m.name)}</div><span class="badge">${isPastor()?'الراعي':'عضو'}</span></div>`;
- const tabs=[['home','الخدمات'],['schedule','المناوبات'],['notifications','الإشعارات']];
+ const tabs=[['home','الخدمات'],['schedule','المناسبات'],['notifications','الإشعارات'],['gallery','صور وجداول']];
  if(isPastor())tabs.push(['members','الأعضاء'],['joined','المنضمون']);
  tabs.push(['settings','الإعدادات']);
  const unseen=unseenCount();
@@ -587,6 +610,7 @@ function render(preserve){
  else if(cur.screen==='service')html=serviceHTML(cur.name);
  else if(cur.screen==='schedule')html=scheduleHTML();
  else if(cur.screen==='notifications')html=notificationsHTML();
+ else if(cur.screen==='gallery')html=galleryHTML();
  else if(cur.screen==='members')html=isPastor()?membersHTML():homeHTML();
  else if(cur.screen==='memberForm')html=isPastor()?memberFormHTML(cur.id):homeHTML();
  else if(cur.screen==='joined')html=isPastor()?joinedHTML():homeHTML();
@@ -708,14 +732,14 @@ function homeHTML(){
  ${isPastor()?`<div class="card"><h3>إضافة خدمة جديدة</h3>
  <label>اسم الخدمة<input id="newServiceName" maxlength="60" placeholder="مثال: خدمة الزيارات"></label>
  <button class="primary" id="addServiceBtn">إضافة الخدمة</button></div>`:''}
- <div class="grid">${db.services.map(svc=>{const s=svc.name;const n=db.members.filter(x=>x.services.includes(s)).length;const mine=!isPastor()&&m.services.includes(s);
- return `<div class="card svc"><button class="svcOpen" data-service="${esc(s)}"><b>${esc(s)}</b><span>${n?membersCountText(n):'فارغة حاليًا'}</span>${mine?'<span class="badge gold">أخدم فيها ★</span>':''}</button>
+ <div class="grid">${db.services.map(svc=>{const s=svc.name;const visible=canSeeService(s);const n=visible?db.members.filter(x=>x.services.includes(s)).length:0;const mine=!isPastor()&&m.services.includes(s);
+ return `<div class="card svc"><button class="svcOpen" data-service="${esc(s)}"><b>${esc(s)}</b><span>${visible&&n?membersCountText(n):'فارغة حاليًا'}</span>${mine?'<span class="badge gold">أخدم فيها ★</span>':''}</button>
  ${isPastor()?`<span class="row"><button class="small" data-edit-service="${svc.id}">تعديل الاسم</button><button class="danger small" data-del-service="${svc.id}">حذف</button></span>`:''}</div>`}).join('')||'<p class="empty">لا خدمات بعد.</p>'}</div>`;
 }
 function serviceHTML(name){
  if(!servicesList().includes(name))return `${backBtn()}<p class="empty">خدمة غير موجودة.</p>`;
- const list=db.members.filter(x=>x.services.includes(name));
- return `${backBtn()}<h2>${esc(name)}</h2><p class="note">${membersCountText(list.length)} في هذه الخدمة</p>
+ const list=visibleServiceMembers(name);
+ return `${backBtn()}<h2>${esc(name)}</h2><p class="note">${list.length?membersCountText(list.length)+' في هذه الخدمة':'فارغة حاليًا'}</p>
  ${list.length?list.map(x=>`<div class="card row"><b>${esc(x.name)}</b><span class="badge ${x.joinedAt?'green':'gray'}">${x.joinedAt?'منضم':'لم ينضم بعد'}</span></div>`).join(''):'<p class="empty">لا أعضاء معيّنين في هذه الخدمة بعد.</p>'}
  ${isPastor()?`<div class="card"><h3>تعديل هذه الخدمة</h3>
  <label>اسم الخدمة<input id="editServiceName" maxlength="60" value="${esc(name)}"></label>
@@ -727,10 +751,10 @@ function scheduleHTML(){
  const month=shownMonth();const rows=monthRows(month);const m=me();
  const myDuties=dutyResponsesOf(isPastor()?'':db.session.id).filter(d=>d.date.startsWith(month));
  const today=new Date();const todayStr=today.getFullYear()+'-'+String(today.getMonth()+1).padStart(2,'0')+'-'+String(today.getDate()).padStart(2,'0');
- return `<h2>مناوبات آحاد ${monthLabel(month)}</h2>
+ return `<h2>مناسبات آحاد ${monthLabel(month)}</h2>
  <label>الشهر<input type="month" id="monthInput" value="${month}"></label>
- ${isPastor()?'<button class="danger small" id="clearMonthBtn">إخلاء كل مناوبات هذا الشهر</button>':''}
- ${!isPastor()&&myDuties.length?`<div class="card gold-bg"><b>مناوباتي هذا الشهر:</b>${myDuties.map(d=>`<div class="row"><span>${dateLabel(d.date)} — ${esc(d.role)}</span>${respBadge(d.resp)}</div>`).join('')}</div>`:''}
+ ${isPastor()?'<button class="danger small" id="clearMonthBtn">إخلاء كل مناسبات هذا الشهر</button>':''}
+ ${!isPastor()&&myDuties.length?`<div class="card gold-bg"><b>مناسباتي هذا الشهر:</b>${myDuties.map(d=>`<div class="row"><span>${dateLabel(d.date)} — ${esc(d.role)}</span>${respBadge(d.resp)}</div>`).join('')}</div>`:''}
  ${rows.map((r,i)=>`<div class="card ${r.date===todayStr?'gold-bg':''}"><b>${dateLabel(r.date)}${r.date===todayStr?' — اليوم':''}</b>
  ${ROLES.map(role=>{
   const assignedId=r.assignments[role]||'';
@@ -740,15 +764,16 @@ function scheduleHTML(){
    const inSvc=db.members.filter(x=>x.services.includes(svcName));
    const others=db.members.filter(x=>!x.services.includes(svcName));
    const opt=x=>`<option value="${x.id}" ${assignedId===x.id?'selected':''}>${esc(x.name)}</option>`;
-   return `<label class="roleRow">${role}<select data-row="${i}" data-role="${role}" aria-label="مناوبة ${role}"><option value="">—</option>
+   return `<label class="roleRow">${role}<select data-row="${i}" data-role="${role}" aria-label="مناسبة ${role}"><option value="">—</option>
     ${inSvc.length?`<optgroup label="أعضاء ${esc(svcName)}">${inSvc.map(opt).join('')}</optgroup>`:''}
     ${others.length?`<optgroup label="بقية الأعضاء">${others.map(opt).join('')}</optgroup>`:''}</select></label>
     ${assignedId?`<div class="row respRow"><span class="sub">ردّ ${esc(memberName(assignedId))}:</span>${respBadge(resp)}</div>`:''}`;
   }
   const mine=assignedId===db.session.id;
-  return `<div class="row"><span>${role}</span><b class="${mine?'mine':''}">${esc(memberName(assignedId)||'—')}</b></div>
+  const visible=mine||canSeeService(ROLE_SERVICE[role]||role);
+  return `<div class="row"><span>${role}</span><b class="${mine?'mine':''}">${esc(visible?(memberName(assignedId)||'—'):'—')}</b></div>
    ${mine?`<div class="dutyReply">
-     <div class="row"><span class="sub">ردّك على هذه المناوبة:</span>${respBadge(resp)}</div>
+     <div class="row"><span class="sub">ردّك على هذه المناسبة:</span>${respBadge(resp)}</div>
      <input id="reason-${i}-${role}" maxlength="200" placeholder="سبب الاعتذار (اختياري)" value="${resp&&resp.reason?esc(resp.reason):''}">
      <div class="row btnRow">
       <button class="small confirmBtn" data-duty="confirmed" data-row="${i}" data-role="${role}">✓ تأكيد الحضور</button>
@@ -766,6 +791,67 @@ function notifTargetOptions(selected){
 function notifTargetLabel(n){
  if(n.targetPersonId)return 'خاص: '+memberName(n.targetPersonId);
  return n.target;
+}
+
+/* ---------- صور وجداول (معرض يراه الكل) ---------- */
+const MAX_GALLERY_ITEMS=12;
+const MAX_IMAGE_CHARS=420000; // نحو 315 كيلوبايت للصورة بعد الضغط
+const MAX_GALLERY_CHARS=3500000; // حدّ مجموع المعرض حتى لا تثقل المزامنة
+function galleryChars(){return (db.gallery||[]).reduce((sum,g)=>sum+(g.dataUrl?g.dataUrl.length:0),0)}
+function validateGalleryAdd(title,dataUrl){
+ if(!title||!title.trim())return 'اكتب عنوان الصورة أولًا.';
+ if(!dataUrl||!String(dataUrl).startsWith('data:image/'))return 'اختر صورة صحيحة أولًا.';
+ if(dataUrl.length>MAX_IMAGE_CHARS)return 'الصورة كبيرة حتى بعد الضغط. اختر صورة أصغر.';
+ if((db.gallery||[]).length>=MAX_GALLERY_ITEMS)return 'المعرض ممتلئ ('+MAX_GALLERY_ITEMS+' صور كحد أقصى). احذف صورة قديمة أولًا.';
+ if(galleryChars()+dataUrl.length>MAX_GALLERY_CHARS)return 'مجموع حجم الصور بلغ الحد الأقصى للمزامنة. احذف صورة قديمة أولًا.';
+ return '';
+}
+function compressImageFile(file){
+ return new Promise((resolve,reject)=>{
+  if(!file||!/^image\//.test(file.type||'')){reject(new Error('هذا الملف ليس صورة.'));return}
+  const url=URL.createObjectURL(file);
+  const img=new Image();
+  img.onload=()=>{
+   try{
+    let w=img.naturalWidth||img.width,h=img.naturalHeight||img.height;
+    if(!w||!h)throw new Error('تعذّرت قراءة الصورة.');
+    const maxDim=1280;
+    if(Math.max(w,h)>maxDim){const k=maxDim/Math.max(w,h);w=Math.round(w*k);h=Math.round(h*k)}
+    let dataUrl='';
+    for(let attempt=0;attempt<8;attempt++){
+     const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
+     const ctx=canvas.getContext('2d');
+     ctx.fillStyle='#ffffff';ctx.fillRect(0,0,w,h);ctx.drawImage(img,0,0,w,h);
+     dataUrl=canvas.toDataURL('image/jpeg',Math.max(0.45,0.82-attempt*0.07));
+     if(dataUrl.length<=MAX_IMAGE_CHARS)break;
+     w=Math.max(320,Math.round(w*0.8));h=Math.max(240,Math.round(h*0.8));
+    }
+    URL.revokeObjectURL(url);
+    if(dataUrl.length>MAX_IMAGE_CHARS)reject(new Error('الصورة كبيرة حتى بعد الضغط. اختر صورة أصغر.'));
+    else resolve(dataUrl);
+   }catch(e){URL.revokeObjectURL(url);reject(e)}
+  };
+  img.onerror=()=>{URL.revokeObjectURL(url);reject(new Error('تعذّرت قراءة الصورة. جرّب صورة أخرى.'))};
+  img.src=url;
+ });
+}
+function galleryHTML(){
+ const list=(db.gallery||[]).slice().sort((a,b)=>new Date(b.at||0)-new Date(a.at||0));
+ return `<h2>صور وجداول</h2>
+ <p class="note">صور وجداول تخص الخدمة، يراها الكل داخل التطبيق.</p>
+ ${isPastor()?`<div class="card"><h3>إضافة صورة أو جدول</h3>
+ <label>عنوان الصورة<input id="galleryTitle" maxlength="80" placeholder="مثال: جدول خدمة آحاد كانون الثاني"></label>
+ <label>الصورة من الجهاز<input id="galleryFile" type="file" accept="image/*"></label>
+ <p class="note">تُضغط الصورة تلقائيًا قبل الحفظ. الحد الأقصى ${MAX_GALLERY_ITEMS} صورة في المعرض، حتى لا تثقل المزامنة.</p>
+ <p class="err" id="galleryErr" role="alert"></p>
+ <button class="primary" id="addGalleryBtn">رفع الصورة</button></div>`:''}
+ ${list.length?`<div class="galleryGrid">${list.map(g=>`<div class="card galleryItem">
+  <img src="${g.dataUrl}" alt="${esc(g.title)}" loading="lazy">
+  <b>${esc(g.title)}</b><div class="sub">${fmtDate(g.at)}</div>
+  ${isPastor()?`<label>تعديل العنوان<input id="galleryTitle-${g.id}" maxlength="80" value="${esc(g.title)}"></label>
+  <div class="row"><button class="small" data-save-gallery="${g.id}">حفظ العنوان</button>
+  <button class="danger small" data-del-gallery="${g.id}">حذف الصورة</button></div>`:''}
+ </div>`).join('')}</div>`:'<p class="empty">لا صور بعد.</p>'}`;
 }
 function notificationsHTML(){
  const list=myNotifications().slice().reverse();const m=me();
@@ -809,7 +895,7 @@ function roleBadge(x){return x.role==='pastor'?'<span class="badge gold">الص�
 function inviteText(x){
  const type=x.role==='pastor'?'دخول الراعي':'دخول العضو';
  return 'أهلًا '+x.name+'،\n'
- +'أدعوك إلى تطبيق «عند قدمي يسوع» لتنظيم خدمة '+churchName()+'.\n\n'
+ +'أدعوك إلى تطبيق «عند قدمي يسوع» لتعزيز التواصل بين الراعي وأعضاء فريق خدمة '+churchName()+'، ولمتابعة خدماتك ومناسباتك وإشعاراتك.\n\n'
  +'رابط التطبيق:\nhttps://gadodsaid.github.io/at-jesus-feet/\n\n'
  +'نوع الدخول: '+type+'\n'
  +'رقم التعريف: '+x.code+'\n'
@@ -878,7 +964,7 @@ function joinedHTML(){
   <div class="sub">رقم التعريف: ${esc(x.code)}</div>
   <div class="sub">أول دخول: ${fmtDate(x.joinedAt)} · آخر دخول: ${fmtDate(x.lastLogin)}</div>
   <div class="sub">الخدمات: ${x.services.length?x.services.map(esc).join('، '):'—'}</div>
-  ${duties.length?`<div class="sub"><b>مناوباته القادمة وردوده:</b>${duties.map(d=>`<div class="row"><span>${dateLabel(d.date)} — ${esc(d.role)}</span>${respBadge(d.resp)}</div>`).join('')}</div>`:''}
+  ${duties.length?`<div class="sub"><b>مناسباته القادمة وردوده:</b>${duties.map(d=>`<div class="row"><span>${dateLabel(d.date)} — ${esc(d.role)}</span>${respBadge(d.resp)}</div>`).join('')}</div>`:''}
   </div>`;
  };
  return `<h2>المنضمون</h2>
@@ -982,7 +1068,7 @@ function bind(cur){
   const target=db.members.find(x=>x.id===el.dataset.del);
   if(!target){render();return}
   if(db.session&&db.session.id===target.id){toast('لا تقدر حذف نفسك. اطلب من راعٍ آخر حذفك.','err');return}
-  if(!confirm('حذف «'+target.name+'»؟ سيُحذف من الخدمات والمناوبات.'))return;
+  if(!confirm('حذف «'+target.name+'»؟ سيُحذف من الخدمات والمناسبات.'))return;
   await syncFromRemote();
   db.members=db.members.filter(x=>x.id!==el.dataset.del);
   db.deletedMembers.push({id:el.dataset.del,at:nowISO()});
@@ -1022,7 +1108,7 @@ function bind(cur){
   viewMonth=month.value;monthRows(viewMonth);
   if(isPastor()){
    db.schedule.month=viewMonth;db.schedule._u=nowISO();
-   await saveAndReport(null,'تم تغيير شهر المناوبات إلى '+monthLabel(viewMonth)+'.');
+   await saveAndReport(null,'تم تغيير شهر المناسبات إلى '+monthLabel(viewMonth)+'.');
   }
   render();
  };
@@ -1042,7 +1128,7 @@ function bind(cur){
   row2.assignments[sel.dataset.role]=newId;
   if(row2.responses)delete row2.responses[sel.dataset.role];
   row2._u=nowISO();db.schedule._u=nowISO();
-  await saveAndReport(null,newId?'تم حفظ تعيين المناوبة.':'تم إخلاء هذه المناوبة.');
+  await saveAndReport(null,newId?'تم حفظ تعيين المناسبة.':'تم إخلاء هذه المناسبة.');
   render(true);
  }));
  document.querySelectorAll('[data-duty]').forEach(el=>el.onclick=()=>guard('resp'+el.dataset.row+el.dataset.role,el,async()=>{
@@ -1052,7 +1138,7 @@ function bind(cur){
   await syncFromRemote();
   const row=monthRows(monthKey)[+el.dataset.row];
   if(!row||row.assignments[el.dataset.role]!==db.session.id){
-   toast('هذه المناوبة لم تعد معيّنة لك.','warn');render();return;
+   toast('هذه المناسبة لم تعد معيّنة لك.','warn');render();return;
   }
   if(!row.responses)row.responses={};
   row.responses[el.dataset.role]={memberId:db.session.id,status:el.dataset.duty,reason:reason,at:nowISO()};
@@ -1151,14 +1237,55 @@ function bind(cur){
   if(editReplyId===rid)editReplyId=null;
   await saveAndReport(el,'تم حذف الرد.');render(true);
  }));
+
+ const addGallery=document.getElementById('addGalleryBtn');
+ if(addGallery)addGallery.onclick=()=>guard('addGallery',addGallery,async()=>{
+  if(!isPastor()){toast('الرفع للراعي فقط.','err');return}
+  const title=document.getElementById('galleryTitle').value.trim();
+  const fileEl=document.getElementById('galleryFile');
+  const file=fileEl&&fileEl.files&&fileEl.files[0];
+  const gerr=document.getElementById('galleryErr');
+  const fail=msg=>{if(gerr)gerr.textContent=msg;toast(msg,'err')};
+  if(!title){fail('اكتب عنوان الصورة أولًا.');return}
+  if(!file){fail('اختر صورة من الجهاز أولًا.');return}
+  toast('جارٍ ضغط الصورة ورفعها…');
+  let dataUrl;
+  try{dataUrl=await compressImageFile(file)}catch(e){fail(e.message||'تعذّرت قراءة الصورة.');return}
+  await syncFromRemote();
+  const problem=validateGalleryAdd(title,dataUrl);
+  if(problem){render(true);const e2=document.getElementById('galleryErr');if(e2)e2.textContent=problem;toast(problem,'err');return}
+  const nowG=nowISO();
+  db.gallery.push({id:uid(),title:title,dataUrl:dataUrl,at:nowG,_u:nowG});
+  await saveAndReport(addGallery,'تم رفع الصورة، صارت ظاهرة للكل.');
+  render();
+ });
+ document.querySelectorAll('[data-save-gallery]').forEach(el=>el.onclick=()=>guard('saveGallery'+el.dataset.saveGallery,el,async()=>{
+  if(!isPastor())return;
+  const title=document.getElementById('galleryTitle-'+el.dataset.saveGallery).value.trim();
+  if(!title){toast('اكتب عنوان الصورة أولًا.','err');return}
+  await syncFromRemote();
+  const g=db.gallery.find(x=>x.id===el.dataset.saveGallery);
+  if(!g){toast('هذه الصورة لم تعد موجودة.','warn');render();return}
+  g.title=title;g._u=nowISO();
+  await saveAndReport(el,'تم تعديل عنوان الصورة.');render(true);
+ }));
+ document.querySelectorAll('[data-del-gallery]').forEach(el=>el.onclick=()=>guard('delGallery'+el.dataset.delGallery,el,async()=>{
+  if(!isPastor())return;
+  const g=db.gallery.find(x=>x.id===el.dataset.delGallery);
+  if(!confirm('حذف صورة «'+(g?g.title:'')+'»؟'))return;
+  await syncFromRemote();
+  db.gallery=db.gallery.filter(x=>x.id!==el.dataset.delGallery);
+  db.deletedGallery.push({id:el.dataset.delGallery,at:nowISO()});
+  await saveAndReport(el,'تم حذف الصورة.');render();
+ }));
  const clearMonth=document.getElementById('clearMonthBtn');
  if(clearMonth)clearMonth.onclick=()=>guard('clearMonth',clearMonth,async()=>{
   const mk=shownMonth();
-  if(!confirm('إخلاء كل مناوبات '+monthLabel(mk)+'؟'))return;
+  if(!confirm('إخلاء كل مناسبات '+monthLabel(mk)+'؟'))return;
   await syncFromRemote();
   monthRows(mk).forEach(r=>{ROLES.forEach(role=>{r.assignments[role]=''});r.responses={};r._u=nowISO()});
   db.schedule._u=nowISO();
-  await saveAndReport(clearMonth,'تم إخلاء مناوبات الشهر.');render(true);
+  await saveAndReport(clearMonth,'تم إخلاء مناسبات الشهر.');render(true);
  });
  const saveChurch=document.getElementById('saveChurchNameBtn');
  if(saveChurch)saveChurch.onclick=()=>guard('saveChurch',saveChurch,async()=>{

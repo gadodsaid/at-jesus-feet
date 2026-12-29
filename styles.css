@@ -64,3 +64,7 @@ button:disabled{opacity:.55;cursor:wait}
 
 .svcOpen{background:none;border:0;font:inherit;cursor:pointer;text-align:right;display:flex;flex-direction:column;gap:6px;padding:0;width:100%}
 .svcOpen span{color:#8a94a6}
+
+.galleryGrid{display:grid;grid-template-columns:1fr;gap:12px}
+.galleryItem img{width:100%;height:auto;border-radius:10px;display:block;margin-bottom:8px}
+@media(min-width:640px){.galleryGrid{grid-template-columns:1fr 1fr}}
