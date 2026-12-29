@@ -1,5 +1,5 @@
 const KEY='at-jesus-feet-v1';
-const APP_VERSION=1; // بصمة الإصدار الظاهرة: تزداد واحدًا مع كل تحديث
+const APP_VERSION=2; // بصمة الإصدار الظاهرة: تزداد واحدًا مع كل تحديث
 const APP_MARK='B.C.H'; // Baptist Church Homs
 function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d/g,d=>'٠١٢٣٤٥٦٧٨٩'[d])+' · '+APP_MARK}
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}</footer>`}
@@ -28,7 +28,7 @@ function sundays(month){
 }
 function normalize(d){
  const base=seed();const out=Object.assign(base,(d&&typeof d==='object')?d:{});
- if(!Array.isArray(out.services)||!out.services.length)out.services=defaultServices();
+ if(!Array.isArray(out.services))out.services=defaultServices();
  const seenSvc=new Set();
  out.services=out.services.filter(x=>x&&x.id&&x.name&&!seenSvc.has(x.name)&&seenSvc.add(x.name))
   .map(x=>({id:String(x.id),name:String(x.name),_u:x._u||null}));
@@ -94,7 +94,7 @@ function persist(){try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){}}
 const ONESIGNAL_APP_ID='3ff4f560-d425-4529-8902-74e48b778537';
 const PUSH_KEY_STORAGE='at-jesus-feet-onesignal-rest-key';
 const PUSH_DISMISS_KEY='at-jesus-feet-push-dismissed';
-let pushState='unknown'; // unknown|unsupported|default|granted|denied|subscribed
+let pushState=('Notification' in window&&'serviceWorker' in navigator&&'PushManager' in window)?Notification.permission:'unsupported'; // default|granted|denied|subscribed|unsupported — يظهر دائمًا بحالته
 let pushError='';
 let oneSignalReady=null; // وعد التهيئة الجارية فقط؛ الفشل لا يُحفظ أبدًا حتى تنجح إعادة المحاولة
 let oneSignalInstance=null;
@@ -187,12 +187,13 @@ async function tagPushSubscription(){
  try{
   if(OS.login)await OS.login(String(m.code));
   const tags={member_code:String(m.code),role:isPastor()?'pastor':'member'};
-  servicesList().forEach(svc=>{tags[serviceTag(svc)]=(!isPastor()&&m.services.includes(svc))?'1':'0'});
+  servicesList().forEach(svc=>{tags[serviceTag(svc)]=(m.services&&m.services.includes(svc))?'1':'0'});
   if(OS.User&&OS.User.addTags)await OS.User.addTags(tags);
   return true;
  }catch(e){return false}
 }
 async function enablePush(btn){
+ if('Notification' in window&&Notification.permission==='denied'){pushState='denied';render(true);toast('الإشعارات محظورة من إعدادات المتصفح لهذا الموقع. فعّلها من إعدادات الموقع في المتصفح ثم اضغط إعادة التفعيل.','err');return}
  if(!pushSupported()){toast('هذا المتصفح لا يدعم الإشعارات الفورية. على أندرويد جرّب Chrome، وعلى آيفون ثبّت التطبيق على الشاشة الرئيسية أولًا.','err');return}
  toast('جارٍ تفعيل الإشعارات الفورية…');
  const OS=await initOneSignalWithRetry(3);
@@ -214,14 +215,21 @@ async function enablePush(btn){
  }catch(e){pushError=(e&&e.message)?e.message:String(e);console.error('[push]',e);toast('تعذّر تفعيل الإشعارات الفورية: '+pushError,'err');render(true)}
 }
 function pushBannerHTML(){
- if(pushState==='subscribed'||pushState==='unsupported'||pushState==='denied')return '';
- try{if(localStorage.getItem(PUSH_DISMISS_KEY)==='1')return ''}catch(e){}
- return `<div class="pushBanner"><span>فعّل الإشعارات الفورية لتصلك إشعارات الراعي حتى والتطبيق مطفي.</span><span class="row"><button class="primary" id="enablePushBtn">تفعيل الإشعارات الفورية</button><button class="small" id="dismissPushBtn">لاحقًا</button></span></div>`;
+ // زر الإشعارات الفورية ظاهر دائمًا بحالته الصحيحة، ولا يختفي بصمت أبدًا
+ const states={
+  subscribed:['الإشعارات الفورية مفعّلة على هذا الجهاز ✓','إعادة تفعيل الإشعارات الفورية'],
+  granted:['الإشعارات مسموحة، اضغط لإتمام الاشتراك حتى تصلك حتى والتطبيق مطفي.','إتمام تفعيل الإشعارات الفورية'],
+  denied:['الإشعارات الفورية محظورة من إعدادات المتصفح لهذا الموقع. فعّلها من إعدادات الموقع ثم اضغط إعادة التفعيل.','إعادة تفعيل الإشعارات الفورية'],
+  unsupported:['هذا المتصفح لا يدعم الإشعارات الفورية. على أندرويد جرّب Chrome، وعلى آيفون ثبّت التطبيق على الشاشة الرئيسية أولًا.','تفعيل الإشعارات الفورية'],
+  default:['فعّل الإشعارات الفورية لتصلك إشعارات الراعي حتى والتطبيق مطفي.','تفعيل الإشعارات الفورية']
+ };
+ const st=states[pushState]||states.default;
+ return `<div class="pushBanner"><span>${st[0]}${pushError&&pushState!=='subscribed'?'<br><span class="pushErr">آخر خطأ: '+esc(pushError)+'</span>':''}</span><span class="row"><button class="primary" id="enablePushBtn">${st[1]}</button></span></div>`;
 }
 function pushSettingsHTML(){
  const labels={subscribed:'مفعّلة على هذا الجهاز ✓',granted:'مسموحة، اضغط التفعيل لإتمام الاشتراك',denied:'محظورة من المتصفح — فعّلها من إعدادات المتصفح لهذا الموقع',default:'غير مفعّلة بعد',unsupported:'هذا المتصفح لا يدعمها — جرّب Chrome',unknown:'جارٍ التحقق…'};
  let html=`<div class="card"><h3>الإشعارات الفورية</h3><p class="sub">الحالة: ${labels[pushState]||labels.unknown}</p>${pushError&&pushState!=='subscribed'?`<p class="err">آخر خطأ: ${esc(pushError)}</p>`:''}
- ${pushState!=='subscribed'&&pushState!=='unsupported'?'<button class="primary" id="enablePushBtn2">تفعيل الإشعارات الفورية</button>':''}</div>`;
+ <button class="primary" id="enablePushBtn2">${pushState==='subscribed'?'إعادة تفعيل الإشعارات الفورية':'تفعيل الإشعارات الفورية'}</button></div>`;
  if(isPastor()){
   const hasKey=!!getPushRestKey();
   html+=`<div class="card"><h3>مفتاح إرسال الإشعارات الفورية (للراعي)</h3>
@@ -480,6 +488,7 @@ function nav(screen,params){stack.push(Object.assign({screen:screen},params||{})
 function back(){if(stack.length>1)stack.pop();render()}
 function goTab(screen){
  stack=[{screen:screen}];
+ syncFromRemote(); // أحدث بيانات عند فتح كل قسم، لا انتظار الدورة
  if(screen==='notifications')markNotifsSeen();
  render();
 }
@@ -567,7 +576,7 @@ function respBadge(resp){
 /* ---------- الرسم ---------- */
 function captureInputs(){
  const vals={};
- document.querySelectorAll('#app input[id],#app select[id],#app textarea[id]').forEach(el=>{vals[el.id]=el.value});
+ document.querySelectorAll('#app input[id],#app select[id],#app textarea[id]').forEach(el=>{if(el.type!=='file')vals[el.id]=el.value});
  document.querySelectorAll('#app input.mSvc').forEach(el=>{vals['svc:'+el.value]=el.checked});
  if(vals.pCode&&!vals.loginCode)vals.loginCode=vals.pCode;
  if(vals.pPin&&!vals.loginPin)vals.loginPin=vals.pPin;
@@ -580,7 +589,7 @@ function restoreInputs(saved){
  if(!saved)return;
  const vals=saved.vals;
  document.querySelectorAll('#app input[id],#app select[id],#app textarea[id]').forEach(el=>{
-  if(vals[el.id]!==undefined&&vals[el.id]!=='')el.value=vals[el.id];
+  if(el.type!=='file'&&vals[el.id]!==undefined&&vals[el.id]!==''){try{el.value=vals[el.id]}catch(e){}}
  });
  document.querySelectorAll('#app input.mSvc').forEach(el=>{if(vals['svc:'+el.value]!==undefined)el.checked=vals['svc:'+el.value]});
  if(saved.focus){
@@ -722,6 +731,7 @@ function bindAuth(){
    setAuthError('لا يوجد اتصال الآن، فلا يمكن إنشاء حساب الراعي حتى لا يتعارض مع حساب موجود. تحقق من الاتصال وحاول مجددًا.');
    toast('لا يوجد اتصال الآن.','err');return;
   }
+  if(db.members.some(x=>x.code===code)){render(true);setAuthError('رقم التعريف مستعمل من قبل لشخص مسجّل. اختر رقمًا آخر.');toast('رقم التعريف مستعمل من قبل.','err');return}
   if(db.pastor){authGate='pastor';render(true);toast('يوجد حساب راعٍ من قبل، ادخل برقمك ورمزك من «دخول الراعي».','warn');return}
   const now=nowISO();
   db.pastor={name:name,code:code,pin:pin,joinedAt:now,lastLogin:now,lastSeen:now,presenceAt:now,notifSeenAt:now,_u:now};
@@ -753,12 +763,12 @@ function serviceHTML(name){
 }
 function scheduleHTML(){
  const month=shownMonth();const rows=monthRows(month);const m=me();
- const myDuties=dutyResponsesOf(isPastor()?'':db.session.id).filter(d=>d.date.startsWith(month));
+ const myDuties=dutyResponsesOf(db.session.id||'').filter(d=>d.date.startsWith(month));
  const today=new Date();const todayStr=today.getFullYear()+'-'+String(today.getMonth()+1).padStart(2,'0')+'-'+String(today.getDate()).padStart(2,'0');
  return `<h2>مناسبات آحاد ${monthLabel(month)}</h2>
  <label>الشهر<input type="month" id="monthInput" value="${month}"></label>
  ${isPastor()?'<button class="danger small" id="clearMonthBtn">إخلاء كل مناسبات هذا الشهر</button>':''}
- ${!isPastor()&&myDuties.length?`<div class="card gold-bg"><b>مناسباتي هذا الشهر:</b>${myDuties.map(d=>`<div class="row"><span>${dateLabel(d.date)} — ${esc(d.role)}</span>${respBadge(d.resp)}</div>`).join('')}</div>`:''}
+ ${myDuties.length?`<div class="card gold-bg"><b>مناسباتي هذا الشهر:</b>${myDuties.map(d=>`<div class="row"><span>${dateLabel(d.date)} — ${esc(d.role)}</span>${respBadge(d.resp)}</div>`).join('')}</div>`:''}
  ${rows.map((r,i)=>`<div class="card ${r.date===todayStr?'gold-bg':''}"><b>${dateLabel(r.date)}${r.date===todayStr?' — اليوم':''}</b>
  ${ROLES.map(role=>{
   const assignedId=r.assignments[role]||'';
@@ -771,7 +781,8 @@ function scheduleHTML(){
    return `<label class="roleRow">${role}<select data-row="${i}" data-role="${role}" aria-label="مناسبة ${role}"><option value="">—</option>
     ${inSvc.length?`<optgroup label="أعضاء ${esc(svcName)}">${inSvc.map(opt).join('')}</optgroup>`:''}
     ${others.length?`<optgroup label="بقية الأعضاء">${others.map(opt).join('')}</optgroup>`:''}</select></label>
-    ${assignedId?`<div class="row respRow"><span class="sub">ردّ ${esc(memberName(assignedId))}:</span>${respBadge(resp)}</div>`:''}`;
+    ${assignedId?`<div class="row respRow"><span class="sub">ردّ ${esc(memberName(assignedId))}:</span>${respBadge(resp)}</div>`:''}
+    ${assignedId&&db.session.id&&assignedId===db.session.id?`<div class="dutyReply"><div class="row"><span class="sub">ردّك على هذه المناسبة:</span>${respBadge(resp)}</div><input id="reason-${i}-${role}" maxlength="200" placeholder="سبب الاعتذار (اختياري)" value="${resp&&resp.reason?esc(resp.reason):''}"><div class="row btnRow"><button class="small confirmBtn" data-duty="confirmed" data-row="${i}" data-role="${role}">✓ تأكيد الحضور</button><button class="small apologizeBtn" data-duty="apologized" data-row="${i}" data-role="${role}">اعتذار</button></div></div>`:''}`;
   }
   const mine=assignedId===db.session.id;
   const visible=mine||canSeeService(ROLE_SERVICE[role]||role);
@@ -1350,6 +1361,7 @@ render();
 initOneSignalWithRetry(2).then(async OS=>{if(OS){refreshPushState(OS);if(pushState==='subscribed')await tagPushSubscription()}render(true)});
 syncFromRemote();
 setInterval(()=>{
+ if(pushState!=='subscribed'&&'Notification' in window&&pushSupported()){const p=Notification.permission;if(p!==pushState){pushState=p;render(true)}}
  const cur=stack[stack.length-1];
  if(cur.screen!=='memberForm')syncFromRemote();
 },15000);
