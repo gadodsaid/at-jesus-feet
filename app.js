@@ -2,30 +2,199 @@ const KEY='at-jesus-feet-v1';
 const SB_URL='https://ucswynbqdrugqgumtgrr.supabase.co';
 const SB_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVjc3d5bmJxZHJ1Z3FndW10Z3JyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTg0NjE1NzIsImV4cCI6MjExNDAzNzU3Mn0.ERFtZsNO4AD-8KttgETq3PsefvR33DeHHguaPqN3mAI';
 const ROW_ID='at-jesus-feet';
+const SERVICES=['الرياضة الروحية','الوعظ','الترنيم','العزف','الميديا','الاستقبال','الشبيبة الناشئة','الشبيبة الثانوية','الشبيبة الجامعية','خدمة الأولاد','التصوير'];
+const ROLES=['الترنيم','الوعظ','العزف','الميديا','التصوير','الاستقبال','الأولاد'];
+const ROLE_SERVICE={'الأولاد':'خدمة الأولاد'};
+const MONTHS_AR=['كانون الثاني','شباط','آذار','نيسان','أيار','حزيران','تموز','آب','أيلول','تشرين الأول','تشرين الثاني','كانون الأول'];
 function sbHeaders(extra){return Object.assign({'apikey':SB_KEY,'Authorization':'Bearer '+SB_KEY,'Content-Type':'application/json'},extra||{})}
-async function pullRemote(){try{const r=await fetch(SB_URL+'/rest/v1/app_state?id=eq.'+ROW_ID+'&select=data',{headers:sbHeaders()});if(!r.ok)return null;const rows=await r.json();return rows.length?rows[0].data:null}catch(e){return null}}
-let pushPending=false,dirty=false;
-async function pushRemote(){
+function nowISO(){return new Date().toISOString()}
+function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,10)}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function seed(){return {pastor:null,members:[],schedule:{month:currentMonth(),months:{},_u:null},notifications:[],deletedMembers:[],deletedNotifs:[],session:null,_rev:0}}
+function currentMonth(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')}
+function validMonth(m){return /^\d{4}-(0[1-9]|1[0-2])$/.test(m||'')}
+function sundays(month){
+ if(!validMonth(month))month=currentMonth();
+ const[y,m]=month.split('-').map(Number);const out=[];const d=new Date(y,m-1,1);
+ while(d.getMonth()===m-1){if(d.getDay()===0)out.push(y+'-'+String(m).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'));d.setDate(d.getDate()+1)}
+ return out;
+}
+function normalize(d){
+ const base=seed();const out=Object.assign(base,(d&&typeof d==='object')?d:{});
+ if(!Array.isArray(out.members))out.members=[];
+ out.members=out.members.filter(x=>x&&x.id).map(x=>Object.assign({services:[],joinedAt:null,lastLogin:null,lastSeen:null,presenceAt:null,notifSeenAt:null,_u:null},x,{services:Array.isArray(x.services)?x.services.filter(s=>SERVICES.includes(s)):[]}));
+ if(!Array.isArray(out.notifications))out.notifications=[];
+ out.notifications=out.notifications.filter(n=>n&&n.id).map(n=>Object.assign({target:'الكل',text:'',at:null,replies:[]},n,{replies:Array.isArray(n.replies)?n.replies.filter(r=>r&&r.id):[]}));
+ if(!Array.isArray(out.deletedMembers))out.deletedMembers=[];
+ if(!Array.isArray(out.deletedNotifs))out.deletedNotifs=[];
+ if(!out.schedule||typeof out.schedule!=='object')out.schedule=base.schedule;
+ if(!validMonth(out.schedule.month))out.schedule.month=currentMonth();
+ if(!out.schedule.months||typeof out.schedule.months!=='object')out.schedule.months={};
+ // ترحيل الصيغة القديمة schedule.rows إلى months[month]
+ if(Array.isArray(out.schedule.rows)&&out.schedule.rows.length&&!out.schedule.months[out.schedule.month]){
+  out.schedule.months[out.schedule.month]=out.schedule.rows;
+ }
+ delete out.schedule.rows;
+ Object.keys(out.schedule.months).forEach(mk=>{
+  if(!validMonth(mk)){delete out.schedule.months[mk];return}
+  const rows=Array.isArray(out.schedule.months[mk])?out.schedule.months[mk]:[];
+  const byDate={};rows.forEach(r=>{if(r&&r.date)byDate[r.date]=r});
+  out.schedule.months[mk]=sundays(mk).map(date=>{
+   const r=byDate[date]||{};
+   const assignments={};const responses={};
+   ROLES.forEach(role=>{
+    let v=(r.assignments&&r.assignments[role])||'';
+    // ترحيل التعيين بالاسم إلى رقم العضو
+    if(v&&!out.members.some(x=>x.id===v)){const byName=out.members.find(x=>x.name===v);v=byName?byName.id:''}
+    assignments[role]=v;
+    const resp=r.responses&&r.responses[role];
+    if(resp&&v&&resp.memberId===v&&(resp.status==='confirmed'||resp.status==='apologized'))responses[role]=resp;
+   });
+   return {date:date,assignments:assignments,responses:responses,_u:r._u||null};
+  });
+ });
+ if(out.pastor&&typeof out.pastor!=='object')out.pastor=null;
+ if(typeof out._rev!=='number')out._rev=0;
+ return out;
+}
+function load(){try{const raw=localStorage.getItem(KEY);return raw?normalize(JSON.parse(raw)):null}catch(e){return null}}
+let db=load()||seed();
+let stack=[{screen:'home'}];
+let installPrompt=null;
+let viewMonth=null; // شهر المناوبات المعروض محليًا (للعضو لا يُحفظ مركزيًا)
+let sessionGen=0; // يبطل نبضات الحضور بعد الخروج
+const busyActions=new Set();
+window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;render(true)});
+function persist(){try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){}}
+/* ---------- المزامنة والدمج ---------- */
+async function pullRemote(){
+ try{
+  const r=await fetch(SB_URL+'/rest/v1/app_state?id=eq.'+ROW_ID+'&select=data',{headers:sbHeaders()});
+  if(!r.ok)return {ok:false,data:null};
+  const rows=await r.json();
+  return {ok:true,data:rows.length?normalize(rows[0].data):null};
+ }catch(e){return {ok:false,data:null}}
+}
+function laterISO(a,b){if(!a)return b||null;if(!b)return a;return new Date(a)>new Date(b)?a:b}
+function earlierISO(a,b){if(!a)return b||null;if(!b)return a;return new Date(a)<new Date(b)?a:b}
+function mergeTombstones(a,b){
+ const map={};
+ (a||[]).concat(b||[]).forEach(t=>{if(t&&t.id&&(!map[t.id]||new Date(t.at)>new Date(map[t.id].at)))map[t.id]=t});
+ return Object.values(map);
+}
+function mergeInto(remote){
+ // دمج البيانات البعيدة مع المحلية دون فقدان: اتحاد الكيانات، والأحدث (_u) يغلب، والحذف بشواهد.
+ if(!remote)return;
+ const session=db.session;
+ const local=db;
+ const out=normalize(remote);
+ // الراعي: الأحدث تعديلًا يغلب، والحضور الأحدث يُحفظ
+ if(local.pastor&&out.pastor){
+  const winner=(new Date(local.pastor._u||0)>new Date(out.pastor._u||0))?local.pastor:out.pastor;
+  const presW=(new Date(local.pastor.presenceAt||0)>new Date(out.pastor.presenceAt||0))?local.pastor:out.pastor;
+  out.pastor=Object.assign({},winner,{lastSeen:presW.lastSeen,presenceAt:presW.presenceAt||null,lastLogin:laterISO(local.pastor.lastLogin,out.pastor.lastLogin),notifSeenAt:laterISO(local.pastor.notifSeenAt,out.pastor.notifSeenAt)});
+ }else if(local.pastor&&!out.pastor){out.pastor=local.pastor}
+ // الأعضاء: اتحاد برقم العضو
+ const memberMap={};
+ out.members.forEach(x=>memberMap[x.id]=x);
+ local.members.forEach(x=>{
+  const r=memberMap[x.id];
+  if(!r){memberMap[x.id]=x;return}
+  const winner=(new Date(x._u||0)>new Date(r._u||0))?x:r;
+  const presWinner=(new Date(x.presenceAt||0)>new Date(r.presenceAt||0))?x:r;
+  memberMap[x.id]=Object.assign({},winner,{
+   lastSeen:presWinner.lastSeen,presenceAt:presWinner.presenceAt||null,lastLogin:laterISO(x.lastLogin,r.lastLogin),
+   joinedAt:earlierISO(x.joinedAt,r.joinedAt),notifSeenAt:laterISO(x.notifSeenAt,r.notifSeenAt)});
+ });
+ out.deletedMembers=mergeTombstones(out.deletedMembers,local.deletedMembers);
+ out.members=Object.values(memberMap).filter(x=>{
+  const tomb=out.deletedMembers.find(t=>t.id===x.id);
+  return !tomb||new Date(x._u||0)>new Date(tomb.at);
+ });
+ // الإشعارات وردودها: اتحاد
+ const notifMap={};
+ out.notifications.forEach(n=>notifMap[n.id]=n);
+ local.notifications.forEach(n=>{
+  const r=notifMap[n.id];
+  if(!r){notifMap[n.id]=n;return}
+  const replyMap={};(r.replies||[]).concat(n.replies||[]).forEach(rp=>replyMap[rp.id]=rp);
+  r.replies=Object.values(replyMap).sort((a,b)=>new Date(a.at)-new Date(b.at));
+ });
+ out.deletedNotifs=mergeTombstones(out.deletedNotifs,local.deletedNotifs);
+ out.notifications=Object.values(notifMap)
+  .filter(n=>{const tomb=out.deletedNotifs.find(t=>t.id===n.id);return !tomb||new Date(n.at||0)>new Date(tomb.at)})
+  .sort((a,b)=>new Date(a.at||0)-new Date(b.at||0));
+ // المناوبات: كل الشهور محفوظة، ولكل أحد الأحدث يغلب والردود تُدمج
+ const localSched=local.schedule||{months:{}};
+ const months={};
+ const allMonths=new Set(Object.keys(out.schedule.months).concat(Object.keys(localSched.months||{})));
+ allMonths.forEach(mk=>{
+  const rRows={};(out.schedule.months[mk]||[]).forEach(r=>rRows[r.date]=r);
+  const lRows={};((localSched.months||{})[mk]||[]).forEach(r=>lRows[r.date]=r);
+  months[mk]=sundays(mk).map(date=>{
+   const r=rRows[date],l=lRows[date];
+   if(!r)return l;if(!l)return r;
+   const winner=(new Date(l._u||0)>new Date(r._u||0))?l:r;
+   const responses={};
+   ROLES.forEach(role=>{
+    const cand=[r.responses&&r.responses[role],l.responses&&l.responses[role]]
+     .filter(resp=>resp&&resp.memberId===winner.assignments[role]);
+    if(cand.length)responses[role]=cand.sort((a,b)=>new Date(b.at)-new Date(a.at))[0];
+   });
+   return {date:date,assignments:Object.assign({},winner.assignments),responses:responses,_u:laterISO(r._u,l._u)};
+  });
+ });
+ const schedWinner=(new Date(localSched._u||0)>new Date(out.schedule._u||0))?localSched:out.schedule;
+ out.schedule={month:schedWinner.month,months:months,_u:laterISO(out.schedule._u,localSched._u)};
+ out._rev=Math.max(out._rev||0,local._rev||0);
+ out.session=session;
+ db=normalize(out);db.session=session;
+ persist();
+}
+let pushPending=false,dirty=false,retryDelay=3000;
+async function pushRemote(skipPull){
  if(pushPending){dirty=true;return false}
  pushPending=true;
  try{
+  if(!skipPull){
+   const pulled=await pullRemote();
+   if(!pulled.ok)throw new Error('pull failed');
+   if(pulled.data)mergeInto(pulled.data);
+  }
   const data=Object.assign({},db);delete data.session;
-  const r=await fetch(SB_URL+'/rest/v1/app_state',{method:'POST',headers:sbHeaders({'Prefer':'resolution=merge-duplicates'}),body:JSON.stringify({id:ROW_ID,data:data,updated_at:new Date().toISOString()})});
+  const r=await fetch(SB_URL+'/rest/v1/app_state',{method:'POST',headers:sbHeaders({'Prefer':'resolution=merge-duplicates'}),body:JSON.stringify({id:ROW_ID,data:data,updated_at:nowISO()})});
   if(!r.ok)throw new Error('push '+r.status);
-  dirty=false;return true;
+  dirty=false;retryDelay=3000;persist();return true;
  }catch(e){dirty=true;return false}
- finally{pushPending=false;if(dirty)setTimeout(()=>{if(dirty)pushRemote()},3000)}
+ finally{
+  pushPending=false;
+  if(dirty){const d=retryDelay;retryDelay=Math.min(retryDelay*2,30000);setTimeout(()=>{if(dirty)pushRemote()},d)}
+ }
 }
+function save(skipPull){db._rev=(db._rev||0)+1;dirty=true;persist();return pushRemote(skipPull)}
+async function syncFromRemote(){
+ if(pushPending)return {ok:false};
+ const pulled=await pullRemote();
+ if(!pulled.ok)return pulled;
+ if(pulled.data)mergeInto(pulled.data);
+ else if(db.pastor||db.members.length){dirty=true;pushRemote(true)}
+ if(dirty&&!pushPending)pushRemote();
+ // لا نعيد الرسم أثناء فتح قائمة منسدلة حتى لا تنغلق بوجه المستخدم
+ const ae=document.activeElement;
+ if(!(ae&&ae.tagName==='SELECT'))render(true);
+ return pulled;
+}
+/* ---------- واجهة مساعدة ---------- */
 function toast(text,type){
  let t=document.getElementById('toast');
- if(!t){t=document.createElement('div');t.id='toast';document.body.appendChild(t)}
+ if(!t){t=document.createElement('div');t.id='toast';t.setAttribute('role','status');t.setAttribute('aria-live','polite');document.body.appendChild(t)}
  t.textContent=text;t.className='toast show '+(type||'ok');
  clearTimeout(t._h);t._h=setTimeout(()=>{t.className='toast'},3500);
 }
 function setBusy(btn,busy,label){
  if(!btn)return;
- if(busy){btn.dataset.label=btn.textContent;btn.disabled=true;btn.textContent=label||'جارٍ الحفظ…'}
- else{btn.disabled=false;if(btn.dataset.label)btn.textContent=btn.dataset.label}
+ if(busy){if(!btn.dataset.label)btn.dataset.label=btn.textContent;btn.disabled=true;btn.textContent=label||'جارٍ الحفظ…'}
+ else{btn.disabled=false;if(btn.dataset.label){btn.textContent=btn.dataset.label;delete btn.dataset.label}}
 }
 async function saveAndReport(btn,okText){
  setBusy(btn,true);
@@ -34,35 +203,58 @@ async function saveAndReport(btn,okText){
  toast(ok?okText:'حُفظ على الجهاز، وستتم المزامنة عند عودة الاتصال.',ok?'ok':'warn');
  return ok;
 }
-const SERVICES=['الرياضة الروحية','الوعظ','الترنيم','العزف','الميديا','الاستقبال','الشبيبة الناشئة','الشبيبة الثانوية','الشبيبة الجامعية','خدمة الأولاد','التصوير'];
-const ROLES=['الترنيم','الوعظ','العزف','الميديا','التصوير','الاستقبال','الأولاد'];
-let db=load();
-let stack=[{screen:'home'}];
-let installPrompt=null;
-window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;render()});
-function load(){try{return JSON.parse(localStorage.getItem(KEY))||null}catch(e){return null}}
-function seed(){return {pastor:null,members:[],schedule:{month:'2027-01',rows:[]},notifications:[],session:null,_rev:0}}
-if(!db)db=seed();
-function save(){db._rev=(db._rev||0)+1;dirty=true;try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){}return pushRemote()}
-function uid(){return Math.random().toString(36).slice(2,10)}
-function esc(s){return String(s==null?'':s).replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[c]))}
-function me(){if(!db.session)return null;if(db.session.type==='pastor')return db.pastor;return db.members.find(m=>m.id===db.session.id)||null}
-function isPastor(){return !!(db.session&&db.session.type==='pastor')}
+async function guard(key,btn,fn){
+ if(busyActions.has(key))return;
+ busyActions.add(key);setBusy(btn,true);
+ try{await fn()}finally{busyActions.delete(key);setBusy(btn,false)}
+}
+function me(){
+ if(!db.session)return null;
+ if(db.session.type==='pastor'){
+  if(!db.pastor)return null;
+  if(db.session.pin!==undefined&&db.session.pin!==db.pastor.pin)return null;
+  return db.pastor;
+ }
+ const m=db.members.find(x=>x.id===db.session.id);
+ if(!m)return null;
+ if(db.session.pin!==undefined&&db.session.pin!==m.pin)return null;
+ return m;
+}
+function isPastor(){return !!(db.session&&db.session.type==='pastor'&&me())}
 function nav(screen,params){stack.push(Object.assign({screen:screen},params||{}));render()}
 function back(){if(stack.length>1)stack.pop();render()}
-function goTab(screen){stack=[{screen:screen}];render()}
-function fmtDate(iso){if(!iso)return '—';try{return new Date(iso).toLocaleString('ar',{dateStyle:'medium',timeStyle:'short'})}catch(e){return iso}}
-function isOnline(x){const t=x&&(x.lastSeen||x.lastLogin);return !!t&&(Date.now()-new Date(t).getTime()<60000)}
+function goTab(screen){
+ stack=[{screen:screen}];
+ if(screen==='notifications')markNotifsSeen();
+ render();
+}
+function fmtDate(iso){
+ if(!iso)return '—';
+ const d=new Date(iso);if(isNaN(d))return '—';
+ try{return d.toLocaleString('ar',{dateStyle:'medium',timeStyle:'short'})}catch(e){return iso}
+}
+function isOnline(x){
+ const t=x&&(x.lastSeen||x.lastLogin);if(!t)return false;
+ const diff=Date.now()-new Date(t).getTime();
+ return diff<60000&&diff>-60000;
+}
 function agoText(iso){
  if(!iso)return 'لم يظهر بعد';
  const sec=Math.max(0,Math.floor((Date.now()-new Date(iso).getTime())/1000));
  if(sec<60)return 'الآن';
  const min=Math.floor(sec/60);
- if(min<60)return 'منذ '+(min===1?'دقيقة':min===2?'دقيقتين':min+' دقيقة');
+ if(min<60)return 'منذ '+(min===1?'دقيقة':min===2?'دقيقتين':min<=10?min+' دقائق':min+' دقيقة');
  const hr=Math.floor(min/60);
- if(hr<24)return 'منذ '+(hr===1?'ساعة':hr===2?'ساعتين':hr+' ساعة');
+ if(hr<24)return 'منذ '+(hr===1?'ساعة':hr===2?'ساعتين':hr<=10?hr+' ساعات':hr+' ساعة');
  const day=Math.floor(hr/24);
- return 'منذ '+(day===1?'يوم':day===2?'يومين':day+' يوم');
+ return 'منذ '+(day===1?'يوم':day===2?'يومين':day<=10?day+' أيام':day+' يومًا');
+}
+function membersCountText(n){
+ if(n===0)return 'لا أعضاء';
+ if(n===1)return 'عضو واحد';
+ if(n===2)return 'عضوان';
+ if(n<=10)return n+' أعضاء';
+ return n+' عضوًا';
 }
 function presenceHTML(x){
  if(isOnline(x))return '<span class="presence online"><span class="dot"></span>متصل الآن</span>';
@@ -71,237 +263,467 @@ function presenceHTML(x){
 }
 function onlineCount(){return db.members.filter(isOnline).length}
 function logoSVG(size){return `<svg width="${size}" height="${size}" viewBox="0 0 100 100" aria-label="شعار الكنيسة"><circle cx="50" cy="50" r="47" fill="#fff" stroke="#1e7a46" stroke-width="4"/><path d="M50 14v34M36 27h28" stroke="#1e7a46" stroke-width="7" stroke-linecap="round"/><path d="M22 62c9-6 19-6 28 0 9-6 19-6 28 0v16c-9-6-19-6-28 0-9-6-19-6-28 0z" fill="none" stroke="#1e7a46" stroke-width="4" stroke-linejoin="round"/><path d="M50 62v16" stroke="#1e7a46" stroke-width="3"/></svg>`}
-function sundays(month){const[y,m]=month.split('-').map(Number);const out=[];const d=new Date(y,m-1,1);while(d.getMonth()===m-1){if(d.getDay()===0)out.push(y+'-'+String(m).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'));d.setDate(d.getDate()+1)}return out}
-function ensureSchedule(){const dates=sundays(db.schedule.month);const old={};db.schedule.rows.forEach(r=>old[r.date]=r.assignments);db.schedule.rows=dates.map(date=>({date:date,assignments:old[date]||{}}))}
-function myNotifications(){const m=me();if(!m)return[];if(isPastor())return db.notifications;return db.notifications.filter(n=>n.target==='الكل'||m.services.includes(n.target))}
+function monthRows(month){
+ if(!db.schedule.months[month])db.schedule.months[month]=sundays(month).map(date=>({date:date,assignments:Object.fromEntries(ROLES.map(r=>[r,''])),responses:{},_u:null}));
+ return db.schedule.months[month];
+}
+function shownMonth(){return validMonth(viewMonth)?viewMonth:db.schedule.month}
+function dateLabel(iso){
+ const[y,m,d]=iso.split('-').map(Number);
+ return 'الأحد '+d+' '+MONTHS_AR[m-1]+' '+y;
+}
+function monthLabel(month){const[y,m]=month.split('-').map(Number);return MONTHS_AR[m-1]+' '+y}
+function memberName(id){const m=db.members.find(x=>x.id===id);return m?m.name:''}
+function myNotifications(){
+ const m=me();if(!m)return[];
+ if(isPastor())return db.notifications;
+ return db.notifications.filter(n=>n.target==='الكل'||m.services.includes(n.target));
+}
+function unseenCount(){
+ const m=me();if(!m)return 0;
+ const seen=m.notifSeenAt?new Date(m.notifSeenAt).getTime():0;
+ if(isPastor()){
+  return db.notifications.reduce((sum,n)=>sum+(n.replies||[]).filter(r=>r.memberId!=='pastor'&&new Date(r.at).getTime()>seen).length,0);
+ }
+ return myNotifications().filter(n=>new Date(n.at).getTime()>seen).length;
+}
+function markNotifsSeen(){
+ const m=me();if(!m)return;
+ m.notifSeenAt=nowISO();persist();
+ // حفظ هادئ دون رسائل؛ الدمج قبل الدفع يحمي من فقدان تعديلات الغير
+ save();
+}
+function dutyResponsesOf(memberId){
+ const out=[];
+ Object.keys(db.schedule.months).sort().forEach(mk=>{
+  (db.schedule.months[mk]||[]).forEach(r=>{
+   ROLES.forEach(role=>{
+    if(r.assignments[role]===memberId)out.push({date:r.date,role:role,resp:r.responses?r.responses[role]:null});
+   });
+  });
+ });
+ return out;
+}
+function respBadge(resp){
+ if(!resp)return '<span class="badge gray">لم يرد بعد</span>';
+ if(resp.status==='confirmed')return '<span class="badge green">أكّد الحضور ✓</span>';
+ return '<span class="badge red">اعتذر'+(resp.reason?' — '+esc(resp.reason):'')+'</span>';
+}
+/* ---------- الرسم ---------- */
 function captureInputs(){
  const vals={};
  document.querySelectorAll('#app input[id],#app select[id],#app textarea[id]').forEach(el=>{vals[el.id]=el.value});
  document.querySelectorAll('#app input.mSvc').forEach(el=>{vals['svc:'+el.value]=el.checked});
  if(vals.pCode&&!vals.loginCode)vals.loginCode=vals.pCode;
  if(vals.pPin&&!vals.loginPin)vals.loginPin=vals.pPin;
- return vals;
+ const ae=document.activeElement;
+ const focus=(ae&&ae.id&&document.getElementById('app').contains(ae))
+  ?{id:ae.id,start:typeof ae.selectionStart==='number'?ae.selectionStart:null,end:typeof ae.selectionEnd==='number'?ae.selectionEnd:null}:null;
+ return {vals:vals,focus:focus};
 }
-function restoreInputs(vals){
- if(!vals)return;
- document.querySelectorAll('#app input[id],#app select[id],#app textarea[id]').forEach(el=>{if(vals[el.id]!==undefined&&vals[el.id]!=='')el.value=vals[el.id]});
+function restoreInputs(saved){
+ if(!saved)return;
+ const vals=saved.vals;
+ document.querySelectorAll('#app input[id],#app select[id],#app textarea[id]').forEach(el=>{
+  if(vals[el.id]!==undefined&&vals[el.id]!=='')el.value=vals[el.id];
+ });
  document.querySelectorAll('#app input.mSvc').forEach(el=>{if(vals['svc:'+el.value]!==undefined)el.checked=vals['svc:'+el.value]});
+ if(saved.focus){
+  const el=document.getElementById(saved.focus.id);
+  if(el&&document.activeElement!==el){
+   el.focus({preventScroll:true});
+   if(saved.focus.start!==null&&el.setSelectionRange){try{el.setSelectionRange(saved.focus.start,saved.focus.end)}catch(e){}}
+  }
+ }
 }
 function render(preserve){
  const savedInputs=preserve?captureInputs():null;
  const app=document.getElementById('app');const top=document.getElementById('topbar');const navEl=document.getElementById('bottomnav');
  const m=me();
- if(!m){top.innerHTML='';navEl.innerHTML='';app.innerHTML=db.pastor?loginHTML():setupHTML();bindAuth();restoreInputs(savedInputs);return}
+ if(!m){
+  if(db.session){db.session=null;persist()}
+  top.innerHTML='';navEl.innerHTML='';
+  app.innerHTML=db.pastor?loginHTML():setupHTML();bindAuth();restoreInputs(savedInputs);return;
+ }
  const cur=stack[stack.length-1];
  top.innerHTML=`<div class="brand">${logoSVG(52)}<div><div class="title">عند قدمي يسوع</div><div class="sub">الكنيسة المعمدانية الإنجيلية — باب السباع</div></div></div><div class="who"><div>${esc(m.name)}</div><span class="badge">${isPastor()?'الراعي':'عضو'}</span></div>`;
  const tabs=[['home','الخدمات'],['schedule','المناوبات'],['notifications','الإشعارات']];
  if(isPastor())tabs.push(['members','الأعضاء'],['joined','المنضمون']);
  tabs.push(['settings','الإعدادات']);
- navEl.innerHTML=tabs.map(t=>`<button class="tab ${cur.screen===t[0]?'active':''}" data-tab="${t[0]}">${t[1]}</button>`).join('');
+ const unseen=unseenCount();
+ navEl.innerHTML=tabs.map(t=>`<button class="tab ${cur.screen===t[0]||(t[0]==='home'&&cur.screen==='service')||(t[0]==='members'&&cur.screen==='memberForm')?'active':''}" data-tab="${t[0]}">${t[1]}${t[0]==='notifications'&&unseen?' <span class="tabBadge">'+unseen+'</span>':''}</button>`).join('');
  navEl.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>goTab(b.dataset.tab));
  let html='';
  if(cur.screen==='home')html=homeHTML();
  else if(cur.screen==='service')html=serviceHTML(cur.name);
  else if(cur.screen==='schedule')html=scheduleHTML();
  else if(cur.screen==='notifications')html=notificationsHTML();
- else if(cur.screen==='members')html=membersHTML();
- else if(cur.screen==='memberForm')html=memberFormHTML(cur.id);
- else if(cur.screen==='joined')html=joinedHTML();
+ else if(cur.screen==='members')html=isPastor()?membersHTML():homeHTML();
+ else if(cur.screen==='memberForm')html=isPastor()?memberFormHTML(cur.id):homeHTML();
+ else if(cur.screen==='joined')html=isPastor()?joinedHTML():homeHTML();
  else if(cur.screen==='settings')html=settingsHTML();
+ else html=homeHTML();
  app.innerHTML=html;bind(cur);restoreInputs(savedInputs);
 }
 function backBtn(){return stack.length>1?`<button class="back" id="backBtn">→ رجوع</button>`:''}
 function loginHTML(){return `<div class="auth">${logoSVG(110)}<h1>عند قدمي يسوع</h1><p class="sub">الكنيسة المعمدانية الإنجيلية — باب السباع</p><h2>تنظيم خدمة الكنيسة</h2>
 <p class="note">العضو يدخل برقم تعريفه ورمزه الشخصي الواحد الذي يرسله له الراعي، وهو نفسه لكل الخدمات التي يخدم فيها.</p>
-<label>رقم التعريف<input id="loginCode" inputmode="numeric" autocomplete="username"></label>
-<label>الرمز الشخصي<input id="loginPin" type="password" autocomplete="current-password"></label>
-<p class="err" id="authErr"></p><button class="primary" id="loginBtn">دخول</button></div>`}
+<label>رقم التعريف<input id="loginCode" inputmode="numeric" autocomplete="username" maxlength="20"></label>
+<label>الرمز الشخصي<input id="loginPin" type="password" autocomplete="current-password" maxlength="30"></label>
+<p class="err" id="authErr" role="alert"></p><button class="primary" id="loginBtn">دخول</button></div>`}
 function setupHTML(){return `<div class="auth">${logoSVG(110)}<h1>عند قدمي يسوع</h1><p class="sub">الكنيسة المعمدانية الإنجيلية — باب السباع</p>
 <h2>أول خطوة: إنشاء حساب الراعي</h2><p class="note">الراعي هو المشرف الرئيسي، وهو من يضيف الأعضاء ويرسل لكل عضو رقم تعريفه ورمزه الشخصي.</p>
-<label>اسم الراعي<input id="pName"></label>
-<label>رقم تعريف الراعي<input id="pCode" inputmode="numeric"></label>
-<label>رمز الراعي الشخصي<input id="pPin" type="password"></label>
-<p class="err" id="authErr"></p><button class="primary" id="setupBtn">إنشاء حساب الراعي</button></div>`}
+<label>اسم الراعي<input id="pName" maxlength="60" autocomplete="name"></label>
+<label>رقم تعريف الراعي<input id="pCode" inputmode="numeric" maxlength="20"></label>
+<label>رمز الراعي الشخصي<input id="pPin" type="password" maxlength="30" autocomplete="new-password"></label>
+<p class="err" id="authErr" role="alert"></p><button class="primary" id="setupBtn">إنشاء حساب الراعي</button></div>`}
+function enterKey(ids,btnId){
+ ids.forEach(id=>{const el=document.getElementById(id);if(el)el.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();const b=document.getElementById(btnId);if(b)b.click()}})});
+}
 function bindAuth(){
+ enterKey(['loginCode','loginPin'],'loginBtn');
+ enterKey(['pName','pCode','pPin'],'setupBtn');
  const login=document.getElementById('loginBtn');
- if(login)login.onclick=async()=>{
+ if(login)login.onclick=()=>guard('login',login,async()=>{
   const code=document.getElementById('loginCode').value.trim(),pin=document.getElementById('loginPin').value.trim();
   const err=document.getElementById('authErr');
   if(!code||!pin){err.textContent='أدخل رقم التعريف والرمز الشخصي.';return}
-  setBusy(login,true,'جارٍ الدخول…');err.textContent='';
-  await syncFromRemote(true);
+  err.textContent='';
+  const pulled=await syncFromRemote();
   const codeEl=document.getElementById('loginCode'),pinEl=document.getElementById('loginPin');
   if(codeEl)codeEl.value=code;if(pinEl)pinEl.value=pin;
-  if(db.pastor&&db.pastor.code===code&&db.pastor.pin===pin){db.pastor.lastLogin=new Date().toISOString();db.pastor.lastSeen=db.pastor.lastLogin;db.session={type:'pastor'};await save();stack=[{screen:'home'}];render();toast('أهلًا بك، تم الدخول بنجاح.');return}
+  const now=nowISO();
+  if(db.pastor&&db.pastor.code===code&&db.pastor.pin===pin){
+   db.pastor.lastLogin=now;db.pastor.lastSeen=now;db.pastor.presenceAt=now;db.session={type:'pastor',pin:pin};
+   await save();stack=[{screen:'home'}];viewMonth=null;render();toast('أهلًا بك، تم الدخول بنجاح.');return;
+  }
   const mem=db.members.find(x=>x.code===code&&x.pin===pin);
-  if(mem){const now=new Date().toISOString();if(!mem.joinedAt)mem.joinedAt=now;mem.lastLogin=now;mem.lastSeen=now;db.session={type:'member',id:mem.id};await save();stack=[{screen:'home'}];render();toast('أهلًا بك، تم الدخول بنجاح.');return}
-  setBusy(login,false);
-  const err2=document.getElementById('authErr');if(err2)err2.textContent='رقم التعريف أو الرمز غير صحيح. تأكد وحاول مجددًا.';
+  if(mem){
+   if(!mem.joinedAt)mem.joinedAt=now;
+   mem.lastLogin=now;mem.lastSeen=now;mem.presenceAt=now;db.session={type:'member',id:mem.id,pin:pin};
+   await save();stack=[{screen:'home'}];viewMonth=null;render();toast('أهلًا بك، تم الدخول بنجاح.');return;
+  }
+  const err2=document.getElementById('authErr');
+  if(!pulled.ok&&!db.pastor){
+   if(err2)err2.textContent='لا يوجد اتصال الآن، ولا بيانات محفوظة على هذا الجهاز. تحقق من الاتصال وحاول مجددًا.';
+   toast('لا يوجد اتصال الآن.','err');return;
+  }
+  if(err2)err2.textContent='رقم التعريف أو الرمز غير صحيح. تأكد وحاول مجددًا.';
   toast('لم يتم الدخول: رقم التعريف أو الرمز غير صحيح.','err');
- };
+ });
  const setup=document.getElementById('setupBtn');
- if(setup)setup.onclick=async()=>{
+ if(setup)setup.onclick=()=>guard('setup',setup,async()=>{
   const name=document.getElementById('pName').value.trim(),code=document.getElementById('pCode').value.trim(),pin=document.getElementById('pPin').value.trim();
   if(!name||!code||!pin){document.getElementById('authErr').textContent='املأ كل الحقول.';toast('املأ كل الحقول أولًا.','err');return}
-  setBusy(setup,true,'جارٍ الإنشاء…');
-  await syncFromRemote(true);
+  if(pin.length<4){document.getElementById('authErr').textContent='الرمز قصير، اختر 4 خانات على الأقل.';toast('الرمز قصير، اختر 4 خانات على الأقل.','err');return}
+  const pulled=await syncFromRemote();
+  if(!pulled.ok){
+   render(true);
+   const e2=document.getElementById('authErr');if(e2)e2.textContent='لا يوجد اتصال الآن، فلا يمكن إنشاء حساب الراعي حتى لا يتعارض مع حساب موجود. تحقق من الاتصال وحاول مجددًا.';
+   toast('لا يوجد اتصال الآن.','err');return;
+  }
   if(db.pastor){render(true);toast('يوجد حساب راعٍ من قبل، ادخل برقمك ورمزك.','warn');return}
-  const now=new Date().toISOString();
-  db.pastor={name:name,code:code,pin:pin,joinedAt:now,lastLogin:now,lastSeen:now};db.session={type:'pastor'};
-  const ok=await save();stack=[{screen:'home'}];render();
+  const now=nowISO();
+  db.pastor={name:name,code:code,pin:pin,joinedAt:now,lastLogin:now,lastSeen:now,presenceAt:now,notifSeenAt:now,_u:now};
+  db.session={type:'pastor',pin:pin};
+  const ok=await save();stack=[{screen:'home'}];viewMonth=null;render();
   toast(ok?'تم إنشاء حساب الراعي بنجاح.':'حُفظ على الجهاز، وستتم المزامنة عند عودة الاتصال.',ok?'ok':'warn');
- };
+ });
 }
 function homeHTML(){
  const m=me();
  return `<h2>خدمات الكنيسة</h2>${!isPastor()?`<p class="note">خدماتك: ${m.services.length?m.services.map(esc).join('، '):'لا خدمة معيّنة بعد'}</p>`:''}
  <div class="grid">${SERVICES.map(s=>{const n=db.members.filter(x=>x.services.includes(s)).length;const mine=!isPastor()&&m.services.includes(s);
- return `<button class="card svc" data-service="${esc(s)}"><b>${esc(s)}</b><span>${n?n+' عضو':'فارغة حاليًا'}</span>${mine?'<span class="badge gold">أخدم فيها ★</span>':''}</button>`}).join('')}</div>`;
+ return `<button class="card svc" data-service="${esc(s)}"><b>${esc(s)}</b><span>${n?membersCountText(n):'فارغة حاليًا'}</span>${mine?'<span class="badge gold">أخدم فيها ★</span>':''}</button>`}).join('')}</div>`;
 }
 function serviceHTML(name){
+ if(!SERVICES.includes(name))return `${backBtn()}<p class="empty">خدمة غير موجودة.</p>`;
  const list=db.members.filter(x=>x.services.includes(name));
- return `${backBtn()}<h2>${esc(name)}</h2><p class="note">${list.length} عضو في هذه الخدمة</p>
+ return `${backBtn()}<h2>${esc(name)}</h2><p class="note">${membersCountText(list.length)} في هذه الخدمة</p>
  ${list.length?list.map(x=>`<div class="card row"><b>${esc(x.name)}</b><span class="badge ${x.joinedAt?'green':'gray'}">${x.joinedAt?'منضم':'لم ينضم بعد'}</span></div>`).join(''):'<p class="empty">لا أعضاء معيّنين في هذه الخدمة بعد.</p>'}
  ${isPastor()?`<button class="primary" id="addToService">إضافة عضو جديد لهذه الخدمة</button>`:''}`;
 }
 function scheduleHTML(){
- ensureSchedule();const m=me();
- const myDuties=[];
- db.schedule.rows.forEach(r=>ROLES.forEach(role=>{if(r.assignments[role]===m.name)myDuties.push(r.date+' — '+role)}));
- return `<h2>مناوبات آحاد الشهر</h2>
- ${isPastor()?`<label>الشهر<input type="month" id="monthInput" value="${db.schedule.month}"></label>`:''}
- ${myDuties.length?`<div class="card gold-bg"><b>مناوباتي:</b><br>${myDuties.map(esc).join('<br>')}</div>`:''}
- ${db.schedule.rows.map((r,i)=>`<div class="card"><b>الأحد ${esc(r.date)}</b>
- ${ROLES.map(role=>isPastor()
-   ?`<label class="roleRow">${role}<select data-row="${i}" data-role="${role}"><option value="">—</option>${db.members.map(x=>`<option ${r.assignments[role]===x.name?'selected':''}>${esc(x.name)}</option>`).join('')}</select></label>`
-   :`<div class="row"><span>${role}</span><b class="${r.assignments[role]===m.name?'mine':''}">${esc(r.assignments[role]||'—')}</b></div>`).join('')}
+ const month=shownMonth();const rows=monthRows(month);const m=me();
+ const myDuties=dutyResponsesOf(isPastor()?'':db.session.id).filter(d=>d.date.startsWith(month));
+ const today=new Date();const todayStr=today.getFullYear()+'-'+String(today.getMonth()+1).padStart(2,'0')+'-'+String(today.getDate()).padStart(2,'0');
+ return `<h2>مناوبات آحاد ${monthLabel(month)}</h2>
+ <label>الشهر<input type="month" id="monthInput" value="${month}"></label>
+ ${!isPastor()&&myDuties.length?`<div class="card gold-bg"><b>مناوباتي هذا الشهر:</b>${myDuties.map(d=>`<div class="row"><span>${dateLabel(d.date)} — ${esc(d.role)}</span>${respBadge(d.resp)}</div>`).join('')}</div>`:''}
+ ${rows.map((r,i)=>`<div class="card ${r.date===todayStr?'gold-bg':''}"><b>${dateLabel(r.date)}${r.date===todayStr?' — اليوم':''}</b>
+ ${ROLES.map(role=>{
+  const assignedId=r.assignments[role]||'';
+  const resp=r.responses?r.responses[role]:null;
+  if(isPastor()){
+   const svcName=ROLE_SERVICE[role]||role;
+   const inSvc=db.members.filter(x=>x.services.includes(svcName));
+   const others=db.members.filter(x=>!x.services.includes(svcName));
+   const opt=x=>`<option value="${x.id}" ${assignedId===x.id?'selected':''}>${esc(x.name)}</option>`;
+   return `<label class="roleRow">${role}<select data-row="${i}" data-role="${role}" aria-label="مناوبة ${role}"><option value="">—</option>
+    ${inSvc.length?`<optgroup label="أعضاء ${esc(svcName)}">${inSvc.map(opt).join('')}</optgroup>`:''}
+    ${others.length?`<optgroup label="بقية الأعضاء">${others.map(opt).join('')}</optgroup>`:''}</select></label>
+    ${assignedId?`<div class="row respRow"><span class="sub">ردّ ${esc(memberName(assignedId))}:</span>${respBadge(resp)}</div>`:''}`;
+  }
+  const mine=assignedId===db.session.id;
+  return `<div class="row"><span>${role}</span><b class="${mine?'mine':''}">${esc(memberName(assignedId)||'—')}</b></div>
+   ${mine?`<div class="dutyReply">
+     <div class="row"><span class="sub">ردّك على هذه المناوبة:</span>${respBadge(resp)}</div>
+     <input id="reason-${i}-${role}" maxlength="200" placeholder="سبب الاعتذار (اختياري)" value="${resp&&resp.reason?esc(resp.reason):''}">
+     <div class="row btnRow">
+      <button class="small confirmBtn" data-duty="confirmed" data-row="${i}" data-role="${role}">✓ تأكيد الحضور</button>
+      <button class="small apologizeBtn" data-duty="apologized" data-row="${i}" data-role="${role}">اعتذار</button>
+     </div></div>`:''}`;
+ }).join('')}
  </div>`).join('')}`;
 }
 function notificationsHTML(){
- const list=myNotifications().slice().reverse();
+ const list=myNotifications().slice().reverse();const m=me();
  return `<h2>الإشعارات</h2>
  ${isPastor()?`<div class="card"><h3>إرسال إشعار</h3>
  <label>إلى<select id="nTarget"><option>الكل</option>${SERVICES.map(s=>`<option>${esc(s)}</option>`).join('')}</select></label>
- <label>النص<textarea id="nText" rows="3"></textarea></label>
- <p class="err" id="notifErr"></p><button class="primary" id="sendNotif">إرسال الإشعار</button></div>`:''}
- ${list.length?list.map(n=>`<div class="card"><div class="row"><span class="badge gold">${esc(n.target)}</span><span class="sub">${fmtDate(n.at)}</span></div><p>${esc(n.text)}</p>
- ${isPastor()?`<button class="danger small" data-del-notif="${n.id}" aria-label="حذف الإشعار">حذف</button>`:''}</div>`).join(''):'<p class="empty">لا إشعارات بعد.</p>'}`;
+ <label>النص<textarea id="nText" rows="3" maxlength="500"></textarea></label>
+ <p class="err" id="notifErr" role="alert"></p><button class="primary" id="sendNotif">إرسال الإشعار</button></div>`:''}
+ ${list.length?list.map(n=>{
+  const replies=(n.replies||[]).filter(r=>isPastor()||r.memberId===db.session.id||r.memberId==='pastor');
+  return `<div class="card"><div class="row"><span class="badge gold">${esc(n.target)}</span><span class="sub">${fmtDate(n.at)}</span></div><p>${esc(n.text)}</p>
+  ${replies.length?`<div class="replies"><b class="sub">${isPastor()?'الردود ('+replies.length+')':'ردّي'}:</b>
+   ${replies.map(r=>`<div class="reply"><b>${esc(r.name)}</b> <span class="sub">${fmtDate(r.at)}</span><div>${esc(r.text)}</div></div>`).join('')}</div>`:''}
+  <div class="replyBox">
+   <input id="reply-${n.id}" maxlength="300" placeholder="${isPastor()?'ردّ على الأعضاء…':'ردّ على الراعي…'}">
+   <button class="small" data-reply="${n.id}">إرسال الرد</button>
+  </div>
+  ${isPastor()?`<button class="danger small" data-del-notif="${n.id}" aria-label="حذف الإشعار">حذف</button>`:''}</div>`;
+ }).join(''):'<p class="empty">لا إشعارات بعد.</p>'}`;
 }
+function searchBoxHTML(){return `<label>بحث بالاسم<input id="searchInput" placeholder="اكتب اسم العضو…" autocomplete="off"></label>`}
 function membersHTML(){
- return `<h2>الأعضاء (${db.members.length})</h2><p class="note"><span class="presence online"><span class="dot"></span>متصل الآن: ${onlineCount()}</span></p><button class="primary" id="addMember">إضافة عضو</button>
- ${db.members.map(x=>`<div class="card"><div class="row"><b>${esc(x.name)}</b><span class="badge ${x.joinedAt?'green':'gray'}">${x.joinedAt?'منضم':'لم ينضم بعد'}</span></div>
+ return `<h2>الأعضاء (${db.members.length})</h2><p class="note"><span class="presence online"><span class="dot"></span>متصل الآن: ${onlineCount()}</span></p>
+ ${db.members.length>5?searchBoxHTML():''}
+ <button class="primary" id="addMember">إضافة عضو</button>
+ ${db.members.map(x=>`<div class="card searchable" data-name="${esc(x.name)}"><div class="row"><b>${esc(x.name)}</b><span class="badge ${x.joinedAt?'green':'gray'}">${x.joinedAt?'منضم':'لم ينضم بعد'}</span></div>
  <div class="sub">${presenceHTML(x)}</div>
  <div class="sub">رقم التعريف: ${esc(x.code)} · الرمز: ${esc(x.pin)}</div>
  <div class="sub">الخدمات: ${x.services.length?x.services.map(esc).join('، '):'—'}</div>
- <div class="row"><button class="small" data-edit="${x.id}">تعديل</button><button class="danger small" data-del="${x.id}" aria-label="حذف العضو">حذف</button></div></div>`).join('')||'<p class="empty">لا أعضاء بعد.</p>'}`;
+ <div class="row"><button class="small" data-edit="${x.id}">تعديل</button><button class="danger small" data-del="${x.id}" aria-label="حذف العضو ${esc(x.name)}">حذف</button></div></div>`).join('')||'<p class="empty">لا أعضاء بعد.</p>'}`;
 }
 function memberFormHTML(id){
  const x=id?db.members.find(m=>m.id===id):null;
+ if(id&&!x)return `${backBtn()}<p class="empty">هذا العضو لم يعد موجودًا.</p>`;
  const preset=stack[stack.length-1].presetService;
  return `${backBtn()}<h2>${x?'تعديل عضو':'إضافة عضو'}</h2>
- <label>الاسم<input id="mName" value="${x?esc(x.name):''}"></label>
- <label>رقم التعريف<input id="mCode" inputmode="numeric" value="${x?esc(x.code):''}"></label>
- <label>الرمز الشخصي<input id="mPin" value="${x?esc(x.pin):''}"></label>
+ <label>الاسم<input id="mName" maxlength="60" value="${x?esc(x.name):''}"></label>
+ <label>رقم التعريف<input id="mCode" inputmode="numeric" maxlength="20" value="${x?esc(x.code):''}"></label>
+ <label>الرمز الشخصي<input id="mPin" maxlength="30" value="${x?esc(x.pin):''}"></label>
  <h3>الخدمات</h3>
  ${SERVICES.map(s=>`<label class="check"><input type="checkbox" class="mSvc" value="${esc(s)}" ${(x&&x.services.includes(s))||s===preset?'checked':''}> ${esc(s)}</label>`).join('')}
- <p class="err" id="formErr"></p><button class="primary" id="saveMember">حفظ</button>`;
+ <p class="err" id="formErr" role="alert"></p><button class="primary" id="saveMember">حفظ</button>`;
 }
 function joinedHTML(){
  const joined=db.members.filter(x=>x.joinedAt),notYet=db.members.filter(x=>!x.joinedAt);
- const card=x=>`<div class="card"><div class="row"><b>${esc(x.name)}</b><span class="badge ${x.joinedAt?'green':'gray'}">${x.joinedAt?'منضم':'لم ينضم بعد'}</span></div>
- <div class="sub">${presenceHTML(x)}</div>
- <div class="sub">رقم التعريف: ${esc(x.code)}</div>
- <div class="sub">أول دخول: ${fmtDate(x.joinedAt)} · آخر دخول: ${fmtDate(x.lastLogin)}</div>
- <div class="sub">الخدمات: ${x.services.length?x.services.map(esc).join('، '):'—'}</div></div>`;
+ const today=new Date();const todayStr=today.getFullYear()+'-'+String(today.getMonth()+1).padStart(2,'0')+'-'+String(today.getDate()).padStart(2,'0');
+ const card=x=>{
+  const duties=dutyResponsesOf(x.id).filter(d=>d.date>=todayStr);
+  return `<div class="card searchable" data-name="${esc(x.name)}"><div class="row"><b>${esc(x.name)}</b><span class="badge ${x.joinedAt?'green':'gray'}">${x.joinedAt?'منضم':'لم ينضم بعد'}</span></div>
+  <div class="sub">${presenceHTML(x)}</div>
+  <div class="sub">رقم التعريف: ${esc(x.code)}</div>
+  <div class="sub">أول دخول: ${fmtDate(x.joinedAt)} · آخر دخول: ${fmtDate(x.lastLogin)}</div>
+  <div class="sub">الخدمات: ${x.services.length?x.services.map(esc).join('، '):'—'}</div>
+  ${duties.length?`<div class="sub"><b>مناوباته القادمة وردوده:</b>${duties.map(d=>`<div class="row"><span>${dateLabel(d.date)} — ${esc(d.role)}</span>${respBadge(d.resp)}</div>`).join('')}</div>`:''}
+  </div>`;
+ };
  return `<h2>المنضمون</h2>
  <div class="stats"><div class="card stat"><b>${db.members.length}</b><span>مسجّل</span></div>
  <div class="card stat"><b>${joined.length}</b><span>انضم ودخل</span></div>
  <div class="card stat"><b>${notYet.length}</b><span>لم ينضم بعد</span></div>
  <div class="card stat"><b>${onlineCount()}</b><span>متصل الآن</span></div></div>
+ ${db.members.length>5?searchBoxHTML():''}
  <h3>انضموا فعليًا (${joined.length})</h3>${joined.map(card).join('')||'<p class="empty">لا أحد بعد.</p>'}
  <h3>مسجّلون ولم ينضموا بعد (${notYet.length})</h3>${notYet.map(card).join('')||'<p class="empty">الكل انضم.</p>'}`;
 }
 function settingsHTML(){
  const m=me();
+ const standalone=window.matchMedia&&window.matchMedia('(display-mode: standalone)').matches;
  return `<h2>الإعدادات</h2><div class="card"><b>${esc(m.name)}</b><div class="sub">${isPastor()?'الراعي — مشرف رئيسي':'عضو'} · رقم التعريف: ${esc(m.code)}</div>
- ${!isPastor()?`<div class="sub">خدماتي: ${m.services.length?m.services.map(esc).join('، '):'—'}</div>`:''}</div>
- <button class="primary" id="installBtn">تثبيت التطبيق على الشاشة الرئيسية</button>
- <p class="note" id="installNote"></p>
+ ${!isPastor()?`<div class="sub">خدماتي: ${m.services.length?m.services.map(esc).join('، '):'—'}</div>`:''}
+ <div class="sub">${presenceHTML(m)}</div></div>
+ <div class="card"><h3>تغيير الرمز الشخصي</h3>
+ <label>الرمز الحالي<input id="curPin" type="password" maxlength="30" autocomplete="current-password"></label>
+ <label>الرمز الجديد<input id="newPin" type="password" maxlength="30" autocomplete="new-password"></label>
+ <p class="err" id="pinErr" role="alert"></p>
+ <button class="primary" id="changePinBtn">تغيير الرمز</button></div>
+ ${standalone?'<p class="note">التطبيق مثبّت على هذا الجهاز.</p>':`<button class="primary" id="installBtn">تثبيت التطبيق على الشاشة الرئيسية</button><p class="note" id="installNote"></p>`}
  <button class="danger" id="logoutBtn">تسجيل خروج</button>`;
 }
 function bind(cur){
  const b=document.getElementById('backBtn');if(b)b.onclick=back;
  document.querySelectorAll('[data-service]').forEach(el=>el.onclick=()=>nav('service',{name:el.dataset.service}));
+ const search=document.getElementById('searchInput');
+ if(search)search.oninput=()=>{
+  const q=search.value.trim();
+  document.querySelectorAll('.searchable').forEach(card=>{card.style.display=(!q||card.dataset.name.includes(q))?'':'none'});
+ };
  const add=document.getElementById('addMember');if(add)add.onclick=()=>nav('memberForm',{});
  const addSvc=document.getElementById('addToService');if(addSvc)addSvc.onclick=()=>nav('memberForm',{presetService:cur.name});
  document.querySelectorAll('[data-edit]').forEach(el=>el.onclick=()=>nav('memberForm',{id:el.dataset.edit}));
- document.querySelectorAll('[data-del]').forEach(el=>el.onclick=async()=>{if(confirm('حذف هذا العضو؟')){db.members=db.members.filter(x=>x.id!==el.dataset.del);await saveAndReport(el,'تم حذف العضو.');render()}});
+ document.querySelectorAll('[data-del]').forEach(el=>el.onclick=()=>guard('del'+el.dataset.del,el,async()=>{
+  const target=db.members.find(x=>x.id===el.dataset.del);
+  if(!target){render();return}
+  if(!confirm('حذف العضو «'+target.name+'»؟ سيُحذف من الخدمات والمناوبات.'))return;
+  await syncFromRemote();
+  db.members=db.members.filter(x=>x.id!==el.dataset.del);
+  db.deletedMembers.push({id:el.dataset.del,at:nowISO()});
+  Object.values(db.schedule.months).flat().forEach(r=>{
+   ROLES.forEach(role=>{if(r.assignments[role]===el.dataset.del){r.assignments[role]='';if(r.responses)delete r.responses[role];r._u=nowISO()}});
+  });
+  await saveAndReport(el,'تم حذف العضو.');render();
+ }));
  const saveM=document.getElementById('saveMember');
- if(saveM)saveM.onclick=async()=>{
+ if(saveM)saveM.onclick=()=>guard('saveMember',saveM,async()=>{
   const name=document.getElementById('mName').value.trim(),code=document.getElementById('mCode').value.trim(),pin=document.getElementById('mPin').value.trim();
   const services=Array.from(document.querySelectorAll('.mSvc:checked')).map(c=>c.value);
   const err=document.getElementById('formErr');
   if(!name||!code||!pin){err.textContent='املأ الاسم ورقم التعريف والرمز.';toast('املأ الاسم ورقم التعريف والرمز.','err');return}
+  if(pin.length<4){err.textContent='رمز العضو قصير، اختر 4 خانات على الأقل.';toast('رمز العضو قصير، اختر 4 خانات على الأقل.','err');return}
+  await syncFromRemote();
   const dup=db.members.find(x=>x.code===code&&x.id!==cur.id)||(db.pastor&&db.pastor.code===code);
-  if(dup){err.textContent='رقم التعريف مستعمل من قبل.';toast('رقم التعريف مستعمل من قبل.','err');return}
-  if(cur.id){const x=db.members.find(m=>m.id===cur.id);Object.assign(x,{name:name,code:code,pin:pin,services:services})}
-  else db.members.push({id:uid(),name:name,code:code,pin:pin,services:services,joinedAt:null,lastLogin:null,lastSeen:null});
+  if(dup){render(true);const e2=document.getElementById('formErr');if(e2)e2.textContent='رقم التعريف مستعمل من قبل.';toast('رقم التعريف مستعمل من قبل.','err');return}
+  if(cur.id){
+   const x=db.members.find(m=>m.id===cur.id);
+   if(!x){toast('هذا العضو لم يعد موجودًا.','err');back();return}
+   Object.assign(x,{name:name,code:code,pin:pin,services:services,_u:nowISO()});
+  }else{
+   db.members.push({id:uid(),name:name,code:code,pin:pin,services:services,joinedAt:null,lastLogin:null,lastSeen:null,presenceAt:null,notifSeenAt:null,_u:nowISO()});
+  }
   await saveAndReport(saveM,cur.id?'تم حفظ تعديل العضو.':'تمت إضافة العضو بنجاح.');back();
- };
+ });
  const month=document.getElementById('monthInput');
- if(month)month.onchange=async()=>{db.schedule.month=month.value;ensureSchedule();await saveAndReport(null,'تم تغيير شهر المناوبات.');render()};
- document.querySelectorAll('select[data-row]').forEach(sel=>sel.onchange=async()=>{db.schedule.rows[+sel.dataset.row].assignments[sel.dataset.role]=sel.value;await saveAndReport(null,'تم حفظ تعيين المناوبة.');});
+ if(month)month.onchange=async()=>{
+  if(!validMonth(month.value)){toast('اختر شهرًا صحيحًا.','err');render(true);return}
+  viewMonth=month.value;monthRows(viewMonth);
+  if(isPastor()){
+   db.schedule.month=viewMonth;db.schedule._u=nowISO();
+   await saveAndReport(null,'تم تغيير شهر المناوبات إلى '+monthLabel(viewMonth)+'.');
+  }
+  render();
+ };
+ document.querySelectorAll('select[data-row]').forEach(sel=>sel.onchange=()=>guard('duty'+sel.dataset.row+sel.dataset.role,null,async()=>{
+  const monthKey=shownMonth();const rows=monthRows(monthKey);
+  const row=rows[+sel.dataset.row];if(!row)return;
+  const newId=sel.value;
+  if(newId){
+   const dupRole=ROLES.find(r=>r!==sel.dataset.role&&row.assignments[r]===newId);
+   if(dupRole){
+    toast(memberName(newId)+' معيّن أصلًا في '+dupRole+' في هذا الأحد، فلا يُكرَّر في خدمتين في اليوم نفسه.','err');
+    render();return;
+   }
+  }
+  await syncFromRemote();
+  const row2=monthRows(monthKey)[+sel.dataset.row];
+  row2.assignments[sel.dataset.role]=newId;
+  if(row2.responses)delete row2.responses[sel.dataset.role];
+  row2._u=nowISO();db.schedule._u=nowISO();
+  await saveAndReport(null,newId?'تم حفظ تعيين المناوبة.':'تم إخلاء هذه المناوبة.');
+  render(true);
+ }));
+ document.querySelectorAll('[data-duty]').forEach(el=>el.onclick=()=>guard('resp'+el.dataset.row+el.dataset.role,el,async()=>{
+  const monthKey=shownMonth();
+  const reasonEl=document.getElementById('reason-'+el.dataset.row+'-'+el.dataset.role);
+  const reason=el.dataset.duty==='apologized'?(reasonEl?reasonEl.value.trim():''):'';
+  await syncFromRemote();
+  const row=monthRows(monthKey)[+el.dataset.row];
+  if(!row||row.assignments[el.dataset.role]!==db.session.id){
+   toast('هذه المناوبة لم تعد معيّنة لك.','warn');render();return;
+  }
+  if(!row.responses)row.responses={};
+  row.responses[el.dataset.role]={memberId:db.session.id,status:el.dataset.duty,reason:reason,at:nowISO()};
+  row._u=nowISO();
+  await saveAndReport(el,el.dataset.duty==='confirmed'?'تم تأكيد حضورك، وصل الرد إلى الراعي.':'تم إرسال اعتذارك إلى الراعي.');
+  render(true);
+ }));
  const send=document.getElementById('sendNotif');
- if(send)send.onclick=async()=>{
+ if(send)send.onclick=()=>guard('sendNotif',send,async()=>{
   const text=document.getElementById('nText').value.trim();
+  const target=document.getElementById('nTarget').value;
   const nerr=document.getElementById('notifErr');
   if(!text){if(nerr)nerr.textContent='اكتب نص الإشعار أولًا.';toast('اكتب نص الإشعار أولًا.','err');return}
-  db.notifications.push({id:uid(),target:document.getElementById('nTarget').value,text:text,at:new Date().toISOString()});
+  await syncFromRemote();
+  db.notifications.push({id:uid(),target:target,text:text,at:nowISO(),replies:[]});
   await saveAndReport(send,'تم إرسال الإشعار بنجاح.');render();
- };
- document.querySelectorAll('[data-del-notif]').forEach(el=>el.onclick=async()=>{if(confirm('حذف هذا الإشعار؟')){db.notifications=db.notifications.filter(n=>n.id!==el.dataset.delNotif);await saveAndReport(el,'تم حذف الإشعار.');render()}});
+ });
+ document.querySelectorAll('[data-reply]').forEach(el=>el.onclick=()=>guard('reply'+el.dataset.reply,el,async()=>{
+  const input=document.getElementById('reply-'+el.dataset.reply);
+  const text=input?input.value.trim():'';
+  if(!text){toast('اكتب الرد أولًا.','err');if(input)input.focus();return}
+  await syncFromRemote();
+  const n=db.notifications.find(x=>x.id===el.dataset.reply);
+  if(!n){toast('هذا الإشعار لم يعد موجودًا.','warn');render();return}
+  const m=me();
+  if(!n.replies)n.replies=[];
+  n.replies.push({id:uid(),memberId:isPastor()?'pastor':db.session.id,name:isPastor()?m.name+' (الراعي)':m.name,text:text,at:nowISO()});
+  await saveAndReport(el,'تم إرسال الرد بنجاح.');render(true);
+ }));
+ document.querySelectorAll('[data-reply]').forEach(el=>{
+  const input=document.getElementById('reply-'+el.dataset.reply);
+  if(input)input.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();el.click()}});
+ });
+ document.querySelectorAll('[data-del-notif]').forEach(el=>el.onclick=()=>guard('delNotif'+el.dataset.delNotif,el,async()=>{
+  if(!confirm('حذف هذا الإشعار وردوده؟'))return;
+  await syncFromRemote();
+  db.notifications=db.notifications.filter(n=>n.id!==el.dataset.delNotif);
+  db.deletedNotifs.push({id:el.dataset.delNotif,at:nowISO()});
+  await saveAndReport(el,'تم حذف الإشعار.');render();
+ }));
+ const changePin=document.getElementById('changePinBtn');
+ if(changePin)changePin.onclick=()=>guard('changePin',changePin,async()=>{
+  const curPin=document.getElementById('curPin').value.trim(),newPin=document.getElementById('newPin').value.trim();
+  const perr=document.getElementById('pinErr');const m=me();
+  if(!m)return;
+  if(curPin!==m.pin){perr.textContent='الرمز الحالي غير صحيح.';toast('الرمز الحالي غير صحيح.','err');return}
+  if(newPin.length<4){perr.textContent='الرمز الجديد قصير، اختر 4 خانات على الأقل.';toast('الرمز الجديد قصير.','err');return}
+  await syncFromRemote();
+  const m2=me();if(!m2){render();return}
+  m2.pin=newPin;m2._u=nowISO();
+  if(db.session)db.session.pin=newPin;
+  await saveAndReport(changePin,'تم تغيير الرمز بنجاح.');render();
+ });
  const inst=document.getElementById('installBtn');
  if(inst)inst.onclick=async()=>{
-  if(installPrompt){installPrompt.prompt();await installPrompt.userChoice;installPrompt=null}
+  if(installPrompt){installPrompt.prompt();await installPrompt.userChoice;installPrompt=null;render(true)}
   else document.getElementById('installNote').textContent='من قائمة المتصفح اختر «تثبيت التطبيق» أو «إضافة إلى الشاشة الرئيسية».';
  };
  const out=document.getElementById('logoutBtn');
- if(out)out.onclick=async()=>{const m=me();if(m){m.lastSeen=new Date(Date.now()-61000).toISOString();await save()}db.session=null;try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){}stack=[{screen:'home'}];render()};
+ if(out)out.onclick=()=>guard('logout',out,async()=>{
+  sessionGen++;
+  const m=me();
+  if(m){m.lastSeen=new Date(Date.now()-61000).toISOString();m.presenceAt=nowISO()}
+  const wasSession=db.session;db.session=null;persist();
+  stack=[{screen:'home'}];viewMonth=null;render();
+  if(m&&wasSession)await save();
+  toast('تم تسجيل الخروج.');
+ });
 }
-async function syncFromRemote(force){
- if(pushPending||dirty){if(dirty&&!pushPending)pushRemote();if(!force)return}
- const remote=await pullRemote();
- if(remote&&remote.pastor!==undefined){
-  if(dirty||pushPending)return;
-  if((remote._rev||0)<(db._rev||0)){pushRemote();return}
-  const session=db.session;
-  db=Object.assign(seed(),remote);db.session=session;
-  try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){}
-  render(true);
- }
-}
+/* ---------- الحضور والدورات ---------- */
 let heartbeatBusy=false;
 async function heartbeat(){
- // نبضة حضور كل 20 ثانية: نجلب أحدث نسخة أولًا وندمجها حتى لا نمسح تعديلات غيرنا،
- // ثم نحدّث lastSeen الخاص بنا فقط وندفع. إن كان هناك حفظ جارٍ نتخطى هذه الدورة.
- if(!db.session||heartbeatBusy||pushPending||dirty)return;
+ if(!db.session||!me()||heartbeatBusy||pushPending||dirty)return;
+ const gen=sessionGen;
  heartbeatBusy=true;
  try{
-  const remote=await pullRemote();
-  if(!remote||remote.pastor===undefined)return;
-  if((remote._rev||0)>=(db._rev||0)){
-   const session=db.session;
-   db=Object.assign(seed(),remote);db.session=session;
-  }
+  const pulled=await pullRemote();
+  if(gen!==sessionGen||!db.session)return;
+  if(pulled.ok&&pulled.data)mergeInto(pulled.data);
   const m=me();if(!m)return;
-  m.lastSeen=new Date().toISOString();
-  try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){}
+  m.lastSeen=nowISO();m.presenceAt=m.lastSeen;persist();
   await save();
- }catch(e){/* الحضور غير حرج: تُعاد المحاولة في النبضة التالية */}
+ }catch(e){/* الحضور غير حرج */}
  finally{heartbeatBusy=false}
 }
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)heartbeat()});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){syncFromRemote();heartbeat()}});
+window.addEventListener('online',()=>{syncFromRemote()});
 render();
 syncFromRemote();
-setInterval(()=>{const cur=stack[stack.length-1];if(cur.screen!=='memberForm')syncFromRemote()},15000);
+setInterval(()=>{
+ const cur=stack[stack.length-1];
+ if(cur.screen!=='memberForm')syncFromRemote();
+},15000);
 setInterval(heartbeat,20000);
