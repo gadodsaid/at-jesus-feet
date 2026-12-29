@@ -1,5 +1,5 @@
 const KEY='at-jesus-feet-v1';
-const APP_VERSION=3; // بصمة الإصدار الظاهرة: تزداد واحدًا مع كل تحديث
+const APP_VERSION=4; // بصمة الإصدار الظاهرة: تزداد واحدًا مع كل تحديث
 const APP_MARK='B.C.H'; // Baptist Church Homs
 function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d/g,d=>'٠١٢٣٤٥٦٧٨٩'[d])+' · '+APP_MARK}
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}</footer>`}
@@ -526,7 +526,7 @@ function presenceHTML(x){
  return '<span class="presence offline"><span class="dot"></span>'+(t?'آخر ظهور '+agoText(t):'لم يدخل بعد')+'</span>';
 }
 function onlineCount(){return db.members.filter(isOnline).length}
-function logoSVG(size){return `<svg width="${size}" height="${size}" viewBox="0 0 100 100" aria-label="شعار الكنيسة"><circle cx="50" cy="50" r="47" fill="#fff" stroke="#1e7a46" stroke-width="4"/><path d="M50 14v34M36 27h28" stroke="#1e7a46" stroke-width="7" stroke-linecap="round"/><path d="M22 62c9-6 19-6 28 0 9-6 19-6 28 0v16c-9-6-19-6-28 0-9-6-19-6-28 0z" fill="none" stroke="#1e7a46" stroke-width="4" stroke-linejoin="round"/><path d="M50 62v16" stroke="#1e7a46" stroke-width="3"/></svg>`}
+function logoHTML(size,cls){return `<img class="churchLogo ${cls||''}" src="icons/icon-512.png" width="${size}" height="${size}" alt="شعار الكنيسة المعمدانية الإنجيلية — حمص، باب السباع">`}
 function monthRows(month){
  if(!db.schedule.months[month])db.schedule.months[month]=sundays(month).map(date=>({date:date,assignments:Object.fromEntries(ROLES.map(r=>[r,''])),responses:{},_u:null}));
  return db.schedule.months[month];
@@ -611,7 +611,7 @@ function render(preserve){
   bindAuth();restoreInputs(savedInputs);return;
  }
  const cur=stack[stack.length-1];
- top.innerHTML=`<div class="brand">${logoSVG(52)}<div><div class="title">عند قدمي يسوع</div><div class="sub">${esc(churchName())}</div><div class="versionStamp">${versionStamp()}</div></div></div><div class="who"><div>${esc(m.name)}</div><span class="badge">${isPastor()?'الراعي':'عضو'}</span></div>`;
+ top.innerHTML=`<div class="brand">${logoHTML(76,'headerLogo')}<div><div class="title">عند قدمي يسوع</div><div class="sub">${esc(churchName())}</div><div class="versionStamp">${versionStamp()}</div></div></div><div class="who"><div>${esc(m.name)}</div><span class="badge">${isPastor()?'الراعي':'عضو'}</span></div>`;
  const tabs=[['home','الخدمات'],['schedule','المناسبات'],['notifications','الإشعارات'],['gallery','صور وجداول']];
  if(isPastor())tabs.push(['members','الأعضاء'],['joined','المنضمون']);
  tabs.push(['settings','الإعدادات']);
@@ -632,7 +632,7 @@ function render(preserve){
  app.innerHTML=pushBannerHTML()+html+versionFooterHTML();bind(cur);bindPushButtons();restoreInputs(savedInputs);
 }
 function backBtn(){return stack.length>1?`<button class="back" id="backBtn">→ رجوع</button>`:''}
-function authHeaderHTML(){return `${logoSVG(110)}<h1>عند قدمي يسوع</h1><p class="sub">${esc(churchName())}</p><p class="versionStamp authVersion">${versionStamp()}</p>`}
+function authHeaderHTML(){return `${logoHTML(170,'authLogo')}<h1>عند قدمي يسوع</h1><p class="sub">${esc(churchName())}</p><p class="versionStamp authVersion">${versionStamp()}</p>`}
 function gateHTML(){return `<div class="auth">${authHeaderHTML()}<h2>تنظيم خدمة الكنيسة</h2>
 <p class="note">اختر نوع الدخول:</p>
 <div class="gateOptions">
