@@ -20,7 +20,7 @@ label{display:block;margin:12px 0;font-weight:600}input,select,textarea{width:10
 .auth{max-width:440px;margin:30px auto;background:#fff;border-radius:20px;padding:28px;text-align:center;border:1px solid #e3ddcf}.auth label{text-align:right}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px}.stat{text-align:center}.stat b{display:block;font-size:30px;color:#0b2440}.stat span{color:#8a94a6;font-size:14px}
 #bottomnav{position:fixed;bottom:0;right:0;left:0;background:#0b2440;display:flex;overflow-x:auto;z-index:5}
-#bottomnav:empty{display:none}.tab{flex:1;background:none;border:0;color:#c9d4e6;font:inherit;padding:14px 8px;cursor:pointer;white-space:nowrap}.tab.active{background:#e8b93c;color:#0b2440;font-weight:800}
+#bottomnav:empty{display:none}.tab{flex:1 1 0;min-width:0;background:none;border:0;color:#c9d4e6;font:inherit;font-size:15px;padding:14px 2px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.tab.active{background:#e8b93c;color:#0b2440;font-weight:800}
 
 .danger.small{background:#b3261e;color:#fff;border:0;padding:8px 18px;font-weight:700}
 button:disabled{opacity:.55;cursor:wait}
@@ -35,7 +35,7 @@ button:disabled{opacity:.55;cursor:wait}
 
 .badge.red{background:#b3261e}
 .tabBadge{background:#b3261e;color:#fff;border-radius:999px;padding:0 7px;font-size:13px;font-weight:800}
-.tab{font-size:16px}
+
 .replies{background:#f6f3ea;border-radius:12px;padding:10px 12px;margin:10px 0}
 .reply{border-top:1px solid #e3ddcf;padding:8px 0}
 .reply:first-of-type{border-top:0}

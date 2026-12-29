@@ -1,11 +1,13 @@
-const C='at-jesus-feet-v5';
-const ASSETS=['.','index.html','styles.css?v=5','app.js?v=5','manifest.webmanifest','OneSignalSDKWorker.js','icons/icon-192.png','icons/icon-512.png'];
+const C='at-jesus-feet-v6';
+const ASSETS=['.','index.html','styles.css?v=6','app.js?v=6','manifest.webmanifest','icons/icon-192.png','icons/icon-512.png'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(C).then(c=>c.addAll(ASSETS)).then(()=>self.skipWaiting()))});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});
 self.addEventListener('fetch',e=>{
  const url=new URL(e.request.url);
  // لا نتدخل إلا بطلبات GET من نفس الموقع؛ طلبات قاعدة البيانات تمر مباشرة بلا تخزين
  if(e.request.method!=='GET'||url.origin!==self.location.origin)return;
+ if(/OneSignalSDKWorker\.js$|\/sw\.js$/.test(url.pathname))return; // لا نخزّن ملفات العامل حتى تصل التحديثات فورًا
+ if(e.request.headers.has('range'))return;
  e.respondWith(fetch(e.request).then(res=>{
   if(res.ok){const cl=res.clone();caches.open(C).then(c=>c.put(e.request,cl)).catch(()=>{})}
   return res;

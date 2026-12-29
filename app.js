@@ -71,27 +71,83 @@ const ONESIGNAL_APP_ID='3ff4f560-d425-4529-8902-74e48b778537';
 const PUSH_KEY_STORAGE='at-jesus-feet-onesignal-rest-key';
 const PUSH_DISMISS_KEY='at-jesus-feet-push-dismissed';
 let pushState='unknown'; // unknown|unsupported|default|granted|denied|subscribed
-let oneSignalReady=null;
+let pushError='';
+let oneSignalReady=null; // وعد التهيئة الجارية فقط؛ الفشل لا يُحفظ أبدًا حتى تنجح إعادة المحاولة
+let oneSignalInstance=null;
 function serviceTag(svc){return 'service_'+SERVICES.indexOf(svc)}
 function pushSupported(){return 'Notification' in window&&'serviceWorker' in navigator&&'PushManager' in window}
-function initOneSignal(){
- if(oneSignalReady)return oneSignalReady;
- oneSignalReady=new Promise(resolve=>{
-  if(!pushSupported()){pushState='unsupported';resolve(null);return}
+function appBasePath(){
+ // مجلد التطبيق الحالي، مثل /at-jesus-feet/ على GitHub Pages أو / محليًا
+ const p=location.pathname;
+ return p.endsWith('/')?p:p.slice(0,p.lastIndexOf('/')+1);
+}
+function loadOneSignalSdk(){
+ return new Promise((resolve,reject)=>{
+  if(window.OneSignal&&window.OneSignal.init){resolve(window.OneSignal);return}
   window.OneSignalDeferred=window.OneSignalDeferred||[];
-  window.OneSignalDeferred.push(async OneSignal=>{
-   try{
-    await OneSignal.init({appId:ONESIGNAL_APP_ID,serviceWorkerPath:'/at-jesus-feet/OneSignalSDKWorker.js',serviceWorkerParam:{scope:'/at-jesus-feet/'},allowLocalhostAsSecureOrigin:true});
-    refreshPushState(OneSignal);
-    if(OneSignal.User&&OneSignal.User.PushSubscription&&OneSignal.User.PushSubscription.addEventListener)
-     OneSignal.User.PushSubscription.addEventListener('change',()=>{refreshPushState(OneSignal);render(true)});
-    resolve(OneSignal);
-   }catch(e){resolve(null)}
-  });
-  // إن لم يُحمَّل SDK (دون اتصال) لا نعلّق الواجهة
-  setTimeout(()=>resolve(window.OneSignal||null),8000);
+  let settled=false;
+  const done=os=>{if(!settled){settled=true;resolve(os)}};
+  const fail=e=>{if(!settled){settled=true;reject(e)}};
+  window.OneSignalDeferred.push(os=>done(os));
+  // إن لم يصل SDK خلال المهلة (شبكة بطيئة/محجوبة) نعيد حقن السكربت مرة عند كل محاولة
+  setTimeout(()=>{
+   if(settled)return;
+   if(window.OneSignal&&window.OneSignal.init){done(window.OneSignal);return}
+   const s=document.createElement('script');
+   s.src='https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js';
+   s.async=true;
+   s.onerror=()=>fail(new Error('تعذّر تحميل مكتبة الإشعارات من خادمها (cdn.onesignal.com). تحقق من الاتصال أو مانع الإعلانات.'));
+   document.head.appendChild(s);
+   setTimeout(()=>{if(!settled)fail(new Error('تأخر تحميل مكتبة الإشعارات. تحقق من الاتصال وحاول مجددًا.'))},15000);
+  },6000);
  });
+}
+async function initOneSignalOnce(){
+ if(oneSignalInstance)return oneSignalInstance;
+ if(!pushSupported()){pushState='unsupported';return null}
+ const OneSignal=await loadOneSignalSdk();
+ const base=appBasePath();
+ try{
+  // توثيق OneSignal الحالي: serviceWorkerPath بلا شرطة مائلة أولى، والنطاق هو مجلد الملف
+  await OneSignal.init({
+   appId:ONESIGNAL_APP_ID,
+   serviceWorkerPath:base.replace(/^\//,'')+'OneSignalSDKWorker.js',
+   serviceWorkerParam:{scope:base},
+   allowLocalhostAsSecureOrigin:true
+  });
+ }catch(e){
+  const msg=(e&&e.message)?e.message:String(e);
+  if(/already initialized/i.test(msg)){oneSignalInstance=OneSignal;refreshPushState(OneSignal);return OneSignal}
+  throw new Error('رفضت خدمة الإشعارات التهيئة: '+msg);
+ }
+ oneSignalInstance=OneSignal;
+ pushError='';
+ refreshPushState(OneSignal);
+ if(OneSignal.User&&OneSignal.User.PushSubscription&&OneSignal.User.PushSubscription.addEventListener)
+  OneSignal.User.PushSubscription.addEventListener('change',()=>{refreshPushState(OneSignal);render(true)});
+ return OneSignal;
+}
+function initOneSignal(){
+ if(oneSignalInstance)return Promise.resolve(oneSignalInstance);
+ if(oneSignalReady)return oneSignalReady;
+ oneSignalReady=initOneSignalOnce()
+  .catch(e=>{
+   pushError=(e&&e.message)?e.message:String(e);
+   console.error('[push]',e);
+   // عامل التطبيق للتثبيت والعمل دون اتصال حتى لو فشلت خدمة الإشعارات
+   if('serviceWorker' in navigator)navigator.serviceWorker.register('OneSignalSDKWorker.js',{scope:'./'}).catch(err=>console.error('[sw]',err));
+   return null;
+  })
+  .finally(()=>{oneSignalReady=null});
  return oneSignalReady;
+}
+async function initOneSignalWithRetry(attempts){
+ let OS=null;
+ for(let i=0;i<(attempts||3)&&!OS;i++){
+  OS=await initOneSignal();
+  if(!OS&&i<(attempts||3)-1)await new Promise(r=>setTimeout(r,1200*(i+1)));
+ }
+ return OS;
 }
 function refreshPushState(OS){
  try{
@@ -113,9 +169,10 @@ async function tagPushSubscription(){
  }catch(e){return false}
 }
 async function enablePush(btn){
- if(!pushSupported()){toast('هذا المتصفح لا يدعم الإشعارات الفورية. جرّب Chrome.','err');return}
- const OS=await initOneSignal();
- if(!OS){toast('تعذّر تحميل خدمة الإشعارات الآن. تحقق من الاتصال وحاول مجددًا.','err');return}
+ if(!pushSupported()){toast('هذا المتصفح لا يدعم الإشعارات الفورية. على أندرويد جرّب Chrome، وعلى آيفون ثبّت التطبيق على الشاشة الرئيسية أولًا.','err');return}
+ toast('جارٍ تفعيل الإشعارات الفورية…');
+ const OS=await initOneSignalWithRetry(3);
+ if(!OS){toast(pushError||'تعذّر تحميل خدمة الإشعارات الآن. تحقق من الاتصال وحاول مجددًا.','err');render(true);return}
  try{
   const granted=await OS.Notifications.requestPermission();
   if(!granted&&Notification.permission!=='granted'){
@@ -123,21 +180,23 @@ async function enablePush(btn){
    toast('لم يُسمح بالإشعارات. فعّلها من إعدادات المتصفح لهذا الموقع.','warn');return;
   }
   if(OS.User&&OS.User.PushSubscription&&OS.User.PushSubscription.optIn)await OS.User.PushSubscription.optIn();
+  const opted=OS.User&&OS.User.PushSubscription&&OS.User.PushSubscription.optedIn;
+  if(!opted){refreshPushState(OS);render(true);toast('سُمح بالإشعارات لكن لم يكتمل الاشتراك. اضغط التفعيل مرة أخرى.','warn');return}
   await tagPushSubscription();
   refreshPushState(OS);
   try{localStorage.removeItem(PUSH_DISMISS_KEY)}catch(e){}
   render(true);
   toast('تم تفعيل الإشعارات الفورية على هذا الجهاز.');
- }catch(e){toast('تعذّر تفعيل الإشعارات الفورية الآن.','err')}
+ }catch(e){pushError=(e&&e.message)?e.message:String(e);console.error('[push]',e);toast('تعذّر تفعيل الإشعارات الفورية: '+pushError,'err');render(true)}
 }
 function pushBannerHTML(){
- if(pushState==='subscribed'||pushState==='unsupported')return '';
+ if(pushState==='subscribed'||pushState==='unsupported'||pushState==='denied')return '';
  try{if(localStorage.getItem(PUSH_DISMISS_KEY)==='1')return ''}catch(e){}
  return `<div class="pushBanner"><span>فعّل الإشعارات الفورية لتصلك إشعارات الراعي حتى والتطبيق مطفي.</span><span class="row"><button class="primary" id="enablePushBtn">تفعيل الإشعارات الفورية</button><button class="small" id="dismissPushBtn">لاحقًا</button></span></div>`;
 }
 function pushSettingsHTML(){
  const labels={subscribed:'مفعّلة على هذا الجهاز ✓',granted:'مسموحة، اضغط التفعيل لإتمام الاشتراك',denied:'محظورة من المتصفح — فعّلها من إعدادات المتصفح لهذا الموقع',default:'غير مفعّلة بعد',unsupported:'هذا المتصفح لا يدعمها — جرّب Chrome',unknown:'جارٍ التحقق…'};
- let html=`<div class="card"><h3>الإشعارات الفورية</h3><p class="sub">الحالة: ${labels[pushState]||labels.unknown}</p>
+ let html=`<div class="card"><h3>الإشعارات الفورية</h3><p class="sub">الحالة: ${labels[pushState]||labels.unknown}</p>${pushError&&pushState!=='subscribed'?`<p class="err">آخر خطأ: ${esc(pushError)}</p>`:''}
  ${pushState!=='subscribed'&&pushState!=='unsupported'?'<button class="primary" id="enablePushBtn2">تفعيل الإشعارات الفورية</button>':''}</div>`;
  if(isPastor()){
   const hasKey=!!getPushRestKey();
@@ -177,7 +236,7 @@ function bindPushButtons(){
  if(saveKey)saveKey.onclick=()=>{
   const v=document.getElementById('pushRestKey').value.trim();
   if(!v){toast('الصق المفتاح أولًا.','err');return}
-  try{localStorage.setItem(PUSH_KEY_STORAGE,v)}catch(e){}
+  try{localStorage.setItem(PUSH_KEY_STORAGE,v)}catch(e){toast('تعذّر حفظ المفتاح على هذا الجهاز.','err');return}
   toast('حُفظ المفتاح على هذا الجهاز فقط.');render(true);
  };
  const delKey=document.getElementById('delPushKeyBtn');
@@ -769,9 +828,10 @@ function bind(cur){
   db.notifications.push({id:uid(),target:target,text:text,at:nowISO(),replies:[]});
   await saveAndReport(send,'تم إرسال الإشعار بنجاح.');
   const pushRes=await sendPushNotification(target,text);
-  if(pushRes.ok)toast('وصل الإشعار الفوري إلى المشتركين.');
+  if(pushRes.ok&&pushRes.recipients===0)toast('حُفظ الإشعار، لكن لا مشتركين بالإشعارات الفورية بعد ليصلهم.','warn');
+  else if(pushRes.ok)toast('وصل الإشعار الفوري إلى المشتركين.');
   else if(pushRes.reason==='no-key')toast('حُفظ الإشعار داخل التطبيق. تفعيل الدفع الفوري يحتاج حفظ مفتاح OneSignal في الإعدادات.','warn');
-  else toast('حُفظ الإشعار داخل التطبيق، لكن تعذّر إرساله فوريًا الآن.','warn');
+  else toast('حُفظ الإشعار داخل التطبيق، لكن تعذّر إرساله فوريًا: '+(pushRes.detail||pushRes.reason||''),'warn');
   render();
  });
  document.querySelectorAll('[data-reply]').forEach(el=>el.onclick=()=>guard('reply'+el.dataset.reply,el,async()=>{
@@ -845,7 +905,7 @@ async function heartbeat(){
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){syncFromRemote();heartbeat()}});
 window.addEventListener('online',()=>{syncFromRemote()});
 render();
-initOneSignal().then(async OS=>{if(OS){refreshPushState(OS);if(pushState==='subscribed')await tagPushSubscription();render(true)}});
+initOneSignalWithRetry(2).then(async OS=>{if(OS){refreshPushState(OS);if(pushState==='subscribed')await tagPushSubscription()}render(true)});
 syncFromRemote();
 setInterval(()=>{
  const cur=stack[stack.length-1];
