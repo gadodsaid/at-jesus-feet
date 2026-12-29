@@ -4,8 +4,36 @@ const SB_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZ
 const ROW_ID='at-jesus-feet';
 function sbHeaders(extra){return Object.assign({'apikey':SB_KEY,'Authorization':'Bearer '+SB_KEY,'Content-Type':'application/json'},extra||{})}
 async function pullRemote(){try{const r=await fetch(SB_URL+'/rest/v1/app_state?id=eq.'+ROW_ID+'&select=data',{headers:sbHeaders()});if(!r.ok)return null;const rows=await r.json();return rows.length?rows[0].data:null}catch(e){return null}}
-let pushTimer=null;
-function pushRemote(){clearTimeout(pushTimer);pushTimer=setTimeout(async()=>{try{const data=Object.assign({},db);delete data.session;await fetch(SB_URL+'/rest/v1/app_state',{method:'POST',headers:sbHeaders({'Prefer':'resolution=merge-duplicates'}),body:JSON.stringify({id:ROW_ID,data:data,updated_at:new Date().toISOString()})})}catch(e){}},400)}
+let pushPending=false,dirty=false;
+async function pushRemote(){
+ if(pushPending){dirty=true;return false}
+ pushPending=true;
+ try{
+  const data=Object.assign({},db);delete data.session;
+  const r=await fetch(SB_URL+'/rest/v1/app_state',{method:'POST',headers:sbHeaders({'Prefer':'resolution=merge-duplicates'}),body:JSON.stringify({id:ROW_ID,data:data,updated_at:new Date().toISOString()})});
+  if(!r.ok)throw new Error('push '+r.status);
+  dirty=false;return true;
+ }catch(e){dirty=true;return false}
+ finally{pushPending=false;if(dirty)setTimeout(()=>{if(dirty)pushRemote()},3000)}
+}
+function toast(text,type){
+ let t=document.getElementById('toast');
+ if(!t){t=document.createElement('div');t.id='toast';document.body.appendChild(t)}
+ t.textContent=text;t.className='toast show '+(type||'ok');
+ clearTimeout(t._h);t._h=setTimeout(()=>{t.className='toast'},3500);
+}
+function setBusy(btn,busy,label){
+ if(!btn)return;
+ if(busy){btn.dataset.label=btn.textContent;btn.disabled=true;btn.textContent=label||'جارٍ الحفظ…'}
+ else{btn.disabled=false;if(btn.dataset.label)btn.textContent=btn.dataset.label}
+}
+async function saveAndReport(btn,okText){
+ setBusy(btn,true);
+ const ok=await save();
+ setBusy(btn,false);
+ toast(ok?okText:'حُفظ على الجهاز، وستتم المزامنة عند عودة الاتصال.',ok?'ok':'warn');
+ return ok;
+}
 const SERVICES=['الرياضة الروحية','الوعظ','الترنيم','العزف','الميديا','الاستقبال','الشبيبة الناشئة','الشبيبة الثانوية','الشبيبة الجامعية','خدمة الأولاد','التصوير'];
 const ROLES=['الترنيم','الوعظ','العزف','الميديا','التصوير','الاستقبال','الأولاد'];
 let db=load();
@@ -13,9 +41,9 @@ let stack=[{screen:'home'}];
 let installPrompt=null;
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;render()});
 function load(){try{return JSON.parse(localStorage.getItem(KEY))||null}catch(e){return null}}
-function seed(){return {pastor:null,members:[],schedule:{month:'2027-01',rows:[]},notifications:[],session:null}}
+function seed(){return {pastor:null,members:[],schedule:{month:'2027-01',rows:[]},notifications:[],session:null,_rev:0}}
 if(!db)db=seed();
-function save(){try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){}pushRemote()}
+function save(){db._rev=(db._rev||0)+1;dirty=true;try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){}return pushRemote()}
 function uid(){return Math.random().toString(36).slice(2,10)}
 function esc(s){return String(s==null?'':s).replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[c]))}
 function me(){if(!db.session)return null;if(db.session.type==='pastor')return db.pastor;return db.members.find(m=>m.id===db.session.id)||null}
@@ -25,13 +53,27 @@ function back(){if(stack.length>1)stack.pop();render()}
 function goTab(screen){stack=[{screen:screen}];render()}
 function fmtDate(iso){if(!iso)return '—';try{return new Date(iso).toLocaleString('ar',{dateStyle:'medium',timeStyle:'short'})}catch(e){return iso}}
 function logoSVG(size){return `<svg width="${size}" height="${size}" viewBox="0 0 100 100" aria-label="شعار الكنيسة"><circle cx="50" cy="50" r="47" fill="#fff" stroke="#1e7a46" stroke-width="4"/><path d="M50 14v34M36 27h28" stroke="#1e7a46" stroke-width="7" stroke-linecap="round"/><path d="M22 62c9-6 19-6 28 0 9-6 19-6 28 0v16c-9-6-19-6-28 0-9-6-19-6-28 0z" fill="none" stroke="#1e7a46" stroke-width="4" stroke-linejoin="round"/><path d="M50 62v16" stroke="#1e7a46" stroke-width="3"/></svg>`}
-function sundays(month){const[y,m]=month.split('-').map(Number);const out=[];const d=new Date(y,m-1,1);while(d.getMonth()===m-1){if(d.getDay()===0)out.push(d.toISOString().slice(0,10));d.setDate(d.getDate()+1)}return out}
+function sundays(month){const[y,m]=month.split('-').map(Number);const out=[];const d=new Date(y,m-1,1);while(d.getMonth()===m-1){if(d.getDay()===0)out.push(y+'-'+String(m).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'));d.setDate(d.getDate()+1)}return out}
 function ensureSchedule(){const dates=sundays(db.schedule.month);const old={};db.schedule.rows.forEach(r=>old[r.date]=r.assignments);db.schedule.rows=dates.map(date=>({date:date,assignments:old[date]||{}}))}
 function myNotifications(){const m=me();if(!m)return[];if(isPastor())return db.notifications;return db.notifications.filter(n=>n.target==='الكل'||m.services.includes(n.target))}
-function render(){
+function captureInputs(){
+ const vals={};
+ document.querySelectorAll('#app input[id],#app select[id],#app textarea[id]').forEach(el=>{vals[el.id]=el.value});
+ document.querySelectorAll('#app input.mSvc').forEach(el=>{vals['svc:'+el.value]=el.checked});
+ if(vals.pCode&&!vals.loginCode)vals.loginCode=vals.pCode;
+ if(vals.pPin&&!vals.loginPin)vals.loginPin=vals.pPin;
+ return vals;
+}
+function restoreInputs(vals){
+ if(!vals)return;
+ document.querySelectorAll('#app input[id],#app select[id],#app textarea[id]').forEach(el=>{if(vals[el.id]!==undefined&&vals[el.id]!=='')el.value=vals[el.id]});
+ document.querySelectorAll('#app input.mSvc').forEach(el=>{if(vals['svc:'+el.value]!==undefined)el.checked=vals['svc:'+el.value]});
+}
+function render(preserve){
+ const savedInputs=preserve?captureInputs():null;
  const app=document.getElementById('app');const top=document.getElementById('topbar');const navEl=document.getElementById('bottomnav');
  const m=me();
- if(!m){top.innerHTML='';navEl.innerHTML='';app.innerHTML=db.pastor?loginHTML():setupHTML();bindAuth();return}
+ if(!m){top.innerHTML='';navEl.innerHTML='';app.innerHTML=db.pastor?loginHTML():setupHTML();bindAuth();restoreInputs(savedInputs);return}
  const cur=stack[stack.length-1];
  top.innerHTML=`<div class="brand">${logoSVG(52)}<div><div class="title">عند قدمي يسوع</div><div class="sub">الكنيسة المعمدانية الإنجيلية — باب السباع</div></div></div><div class="who"><div>${esc(m.name)}</div><span class="badge">${isPastor()?'الراعي':'عضو'}</span></div>`;
  const tabs=[['home','الخدمات'],['schedule','المناوبات'],['notifications','الإشعارات']];
@@ -48,7 +90,7 @@ function render(){
  else if(cur.screen==='memberForm')html=memberFormHTML(cur.id);
  else if(cur.screen==='joined')html=joinedHTML();
  else if(cur.screen==='settings')html=settingsHTML();
- app.innerHTML=html;bind(cur);
+ app.innerHTML=html;bind(cur);restoreInputs(savedInputs);
 }
 function backBtn(){return stack.length>1?`<button class="back" id="backBtn">→ رجوع</button>`:''}
 function loginHTML(){return `<div class="auth">${logoSVG(110)}<h1>عند قدمي يسوع</h1><p class="sub">الكنيسة المعمدانية الإنجيلية — باب السباع</p><h2>تنظيم خدمة الكنيسة</h2>
@@ -64,20 +106,32 @@ function setupHTML(){return `<div class="auth">${logoSVG(110)}<h1>عند قدم�
 <p class="err" id="authErr"></p><button class="primary" id="setupBtn">إنشاء حساب الراعي</button></div>`}
 function bindAuth(){
  const login=document.getElementById('loginBtn');
- if(login)login.onclick=()=>{
+ if(login)login.onclick=async()=>{
   const code=document.getElementById('loginCode').value.trim(),pin=document.getElementById('loginPin').value.trim();
   const err=document.getElementById('authErr');
-  if(db.pastor&&db.pastor.code===code&&db.pastor.pin===pin){db.pastor.lastLogin=new Date().toISOString();db.session={type:'pastor'};save();stack=[{screen:'home'}];render();return}
+  if(!code||!pin){err.textContent='أدخل رقم التعريف والرمز الشخصي.';return}
+  setBusy(login,true,'جارٍ الدخول…');err.textContent='';
+  await syncFromRemote(true);
+  const codeEl=document.getElementById('loginCode'),pinEl=document.getElementById('loginPin');
+  if(codeEl)codeEl.value=code;if(pinEl)pinEl.value=pin;
+  if(db.pastor&&db.pastor.code===code&&db.pastor.pin===pin){db.pastor.lastLogin=new Date().toISOString();db.session={type:'pastor'};await save();stack=[{screen:'home'}];render();toast('أهلًا بك، تم الدخول بنجاح.');return}
   const mem=db.members.find(x=>x.code===code&&x.pin===pin);
-  if(mem){const now=new Date().toISOString();if(!mem.joinedAt)mem.joinedAt=now;mem.lastLogin=now;db.session={type:'member',id:mem.id};save();stack=[{screen:'home'}];render();return}
-  err.textContent='رقم التعريف أو الرمز غير صحيح.';
+  if(mem){const now=new Date().toISOString();if(!mem.joinedAt)mem.joinedAt=now;mem.lastLogin=now;db.session={type:'member',id:mem.id};await save();stack=[{screen:'home'}];render();toast('أهلًا بك، تم الدخول بنجاح.');return}
+  setBusy(login,false);
+  const err2=document.getElementById('authErr');if(err2)err2.textContent='رقم التعريف أو الرمز غير صحيح. تأكد وحاول مجددًا.';
+  toast('لم يتم الدخول: رقم التعريف أو الرمز غير صحيح.','err');
  };
  const setup=document.getElementById('setupBtn');
- if(setup)setup.onclick=()=>{
+ if(setup)setup.onclick=async()=>{
   const name=document.getElementById('pName').value.trim(),code=document.getElementById('pCode').value.trim(),pin=document.getElementById('pPin').value.trim();
-  if(!name||!code||!pin){document.getElementById('authErr').textContent='املأ كل الحقول.';return}
+  if(!name||!code||!pin){document.getElementById('authErr').textContent='املأ كل الحقول.';toast('املأ كل الحقول أولًا.','err');return}
+  setBusy(setup,true,'جارٍ الإنشاء…');
+  await syncFromRemote(true);
+  if(db.pastor){render(true);toast('يوجد حساب راعٍ من قبل، ادخل برقمك ورمزك.','warn');return}
   const now=new Date().toISOString();
-  db.pastor={name:name,code:code,pin:pin,joinedAt:now,lastLogin:now};db.session={type:'pastor'};save();stack=[{screen:'home'}];render();
+  db.pastor={name:name,code:code,pin:pin,joinedAt:now,lastLogin:now};db.session={type:'pastor'};
+  const ok=await save();stack=[{screen:'home'}];render();
+  toast(ok?'تم إنشاء حساب الراعي بنجاح.':'حُفظ على الجهاز، وستتم المزامنة عند عودة الاتصال.',ok?'ok':'warn');
  };
 }
 function homeHTML(){
@@ -111,16 +165,16 @@ function notificationsHTML(){
  ${isPastor()?`<div class="card"><h3>إرسال إشعار</h3>
  <label>إلى<select id="nTarget"><option>الكل</option>${SERVICES.map(s=>`<option>${esc(s)}</option>`).join('')}</select></label>
  <label>النص<textarea id="nText" rows="3"></textarea></label>
- <button class="primary" id="sendNotif">إرسال</button></div>`:''}
+ <p class="err" id="notifErr"></p><button class="primary" id="sendNotif">إرسال الإشعار</button></div>`:''}
  ${list.length?list.map(n=>`<div class="card"><div class="row"><span class="badge gold">${esc(n.target)}</span><span class="sub">${fmtDate(n.at)}</span></div><p>${esc(n.text)}</p>
- ${isPastor()?`<button class="danger small" data-del-notif="${n.id}">حذف</button>`:''}</div>`).join(''):'<p class="empty">لا إشعارات بعد.</p>'}`;
+ ${isPastor()?`<button class="danger small" data-del-notif="${n.id}" aria-label="حذف الإشعار">حذف</button>`:''}</div>`).join(''):'<p class="empty">لا إشعارات بعد.</p>'}`;
 }
 function membersHTML(){
  return `<h2>الأعضاء (${db.members.length})</h2><button class="primary" id="addMember">إضافة عضو</button>
  ${db.members.map(x=>`<div class="card"><div class="row"><b>${esc(x.name)}</b><span class="badge ${x.joinedAt?'green':'gray'}">${x.joinedAt?'منضم':'لم ينضم بعد'}</span></div>
  <div class="sub">رقم التعريف: ${esc(x.code)} · الرمز: ${esc(x.pin)}</div>
  <div class="sub">الخدمات: ${x.services.length?x.services.map(esc).join('، '):'—'}</div>
- <div class="row"><button class="small" data-edit="${x.id}">تعديل</button><button class="danger small" data-del="${x.id}">حذف</button></div></div>`).join('')||'<p class="empty">لا أعضاء بعد.</p>'}`;
+ <div class="row"><button class="small" data-edit="${x.id}">تعديل</button><button class="danger small" data-del="${x.id}" aria-label="حذف العضو">حذف</button></div></div>`).join('')||'<p class="empty">لا أعضاء بعد.</p>'}`;
 }
 function memberFormHTML(id){
  const x=id?db.members.find(m=>m.id===id):null;
@@ -160,29 +214,31 @@ function bind(cur){
  const add=document.getElementById('addMember');if(add)add.onclick=()=>nav('memberForm',{});
  const addSvc=document.getElementById('addToService');if(addSvc)addSvc.onclick=()=>nav('memberForm',{presetService:cur.name});
  document.querySelectorAll('[data-edit]').forEach(el=>el.onclick=()=>nav('memberForm',{id:el.dataset.edit}));
- document.querySelectorAll('[data-del]').forEach(el=>el.onclick=()=>{if(confirm('حذف هذا العضو؟')){db.members=db.members.filter(x=>x.id!==el.dataset.del);save();render()}});
+ document.querySelectorAll('[data-del]').forEach(el=>el.onclick=async()=>{if(confirm('حذف هذا العضو؟')){db.members=db.members.filter(x=>x.id!==el.dataset.del);await saveAndReport(el,'تم حذف العضو.');render()}});
  const saveM=document.getElementById('saveMember');
- if(saveM)saveM.onclick=()=>{
+ if(saveM)saveM.onclick=async()=>{
   const name=document.getElementById('mName').value.trim(),code=document.getElementById('mCode').value.trim(),pin=document.getElementById('mPin').value.trim();
   const services=Array.from(document.querySelectorAll('.mSvc:checked')).map(c=>c.value);
   const err=document.getElementById('formErr');
-  if(!name||!code||!pin){err.textContent='املأ الاسم ورقم التعريف والرمز.';return}
+  if(!name||!code||!pin){err.textContent='املأ الاسم ورقم التعريف والرمز.';toast('املأ الاسم ورقم التعريف والرمز.','err');return}
   const dup=db.members.find(x=>x.code===code&&x.id!==cur.id)||(db.pastor&&db.pastor.code===code);
-  if(dup){err.textContent='رقم التعريف مستعمل من قبل.';return}
+  if(dup){err.textContent='رقم التعريف مستعمل من قبل.';toast('رقم التعريف مستعمل من قبل.','err');return}
   if(cur.id){const x=db.members.find(m=>m.id===cur.id);Object.assign(x,{name:name,code:code,pin:pin,services:services})}
   else db.members.push({id:uid(),name:name,code:code,pin:pin,services:services,joinedAt:null,lastLogin:null});
-  save();back();
+  await saveAndReport(saveM,cur.id?'تم حفظ تعديل العضو.':'تمت إضافة العضو بنجاح.');back();
  };
  const month=document.getElementById('monthInput');
- if(month)month.onchange=()=>{db.schedule.month=month.value;ensureSchedule();save();render()};
- document.querySelectorAll('select[data-row]').forEach(sel=>sel.onchange=()=>{db.schedule.rows[+sel.dataset.row].assignments[sel.dataset.role]=sel.value;save()});
+ if(month)month.onchange=async()=>{db.schedule.month=month.value;ensureSchedule();await saveAndReport(null,'تم تغيير شهر المناوبات.');render()};
+ document.querySelectorAll('select[data-row]').forEach(sel=>sel.onchange=async()=>{db.schedule.rows[+sel.dataset.row].assignments[sel.dataset.role]=sel.value;await saveAndReport(null,'تم حفظ تعيين المناوبة.');});
  const send=document.getElementById('sendNotif');
- if(send)send.onclick=()=>{
-  const text=document.getElementById('nText').value.trim();if(!text)return;
+ if(send)send.onclick=async()=>{
+  const text=document.getElementById('nText').value.trim();
+  const nerr=document.getElementById('notifErr');
+  if(!text){if(nerr)nerr.textContent='اكتب نص الإشعار أولًا.';toast('اكتب نص الإشعار أولًا.','err');return}
   db.notifications.push({id:uid(),target:document.getElementById('nTarget').value,text:text,at:new Date().toISOString()});
-  save();render();
+  await saveAndReport(send,'تم إرسال الإشعار بنجاح.');render();
  };
- document.querySelectorAll('[data-del-notif]').forEach(el=>el.onclick=()=>{db.notifications=db.notifications.filter(n=>n.id!==el.dataset.delNotif);save();render()});
+ document.querySelectorAll('[data-del-notif]').forEach(el=>el.onclick=async()=>{if(confirm('حذف هذا الإشعار؟')){db.notifications=db.notifications.filter(n=>n.id!==el.dataset.delNotif);await saveAndReport(el,'تم حذف الإشعار.');render()}});
  const inst=document.getElementById('installBtn');
  if(inst)inst.onclick=async()=>{
   if(installPrompt){installPrompt.prompt();await installPrompt.userChoice;installPrompt=null}
@@ -191,15 +247,16 @@ function bind(cur){
  const out=document.getElementById('logoutBtn');
  if(out)out.onclick=()=>{db.session=null;try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){}stack=[{screen:'home'}];render()};
 }
-async function syncFromRemote(){
+async function syncFromRemote(force){
+ if(pushPending||dirty){if(dirty&&!pushPending)pushRemote();if(!force)return}
  const remote=await pullRemote();
  if(remote&&remote.pastor!==undefined){
+  if(dirty||pushPending)return;
+  if((remote._rev||0)<(db._rev||0)){pushRemote();return}
   const session=db.session;
-  const localEmpty=!db.pastor&&db.members.length===0;
   db=Object.assign(seed(),remote);db.session=session;
   try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){}
-  const cur=stack[stack.length-1];
-  if(localEmpty||!['memberForm'].includes(cur.screen))render();
+  render(true);
  }
 }
 render();

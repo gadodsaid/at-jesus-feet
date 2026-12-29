@@ -21,3 +21,9 @@ label{display:block;margin:12px 0;font-weight:600}input,select,textarea{width:10
 .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.stat{text-align:center}.stat b{display:block;font-size:30px;color:#0b2440}.stat span{color:#8a94a6;font-size:14px}
 #bottomnav{position:fixed;bottom:0;right:0;left:0;background:#0b2440;display:flex;overflow-x:auto;z-index:5}
 #bottomnav:empty{display:none}.tab{flex:1;background:none;border:0;color:#c9d4e6;font:inherit;padding:14px 8px;cursor:pointer;white-space:nowrap}.tab.active{background:#e8b93c;color:#0b2440;font-weight:800}
+
+.danger.small{background:#b3261e;color:#fff;border:0;padding:8px 18px;font-weight:700}
+button:disabled{opacity:.55;cursor:wait}
+.toast{position:fixed;bottom:84px;right:50%;transform:translateX(50%) translateY(20px);background:#1e7a46;color:#fff;padding:12px 22px;border-radius:14px;font-weight:700;z-index:50;opacity:0;pointer-events:none;transition:.25s;max-width:92vw;text-align:center;box-shadow:0 6px 24px rgba(0,0,0,.25)}
+.toast.show{opacity:1;transform:translateX(50%) translateY(0)}
+.toast.err{background:#b3261e}.toast.warn{background:#b7791f}
