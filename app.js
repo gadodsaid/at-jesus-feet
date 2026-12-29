@@ -52,6 +52,24 @@ function nav(screen,params){stack.push(Object.assign({screen:screen},params||{})
 function back(){if(stack.length>1)stack.pop();render()}
 function goTab(screen){stack=[{screen:screen}];render()}
 function fmtDate(iso){if(!iso)return '—';try{return new Date(iso).toLocaleString('ar',{dateStyle:'medium',timeStyle:'short'})}catch(e){return iso}}
+function isOnline(x){const t=x&&(x.lastSeen||x.lastLogin);return !!t&&(Date.now()-new Date(t).getTime()<60000)}
+function agoText(iso){
+ if(!iso)return 'لم يظهر بعد';
+ const sec=Math.max(0,Math.floor((Date.now()-new Date(iso).getTime())/1000));
+ if(sec<60)return 'الآن';
+ const min=Math.floor(sec/60);
+ if(min<60)return 'منذ '+(min===1?'دقيقة':min===2?'دقيقتين':min+' دقيقة');
+ const hr=Math.floor(min/60);
+ if(hr<24)return 'منذ '+(hr===1?'ساعة':hr===2?'ساعتين':hr+' ساعة');
+ const day=Math.floor(hr/24);
+ return 'منذ '+(day===1?'يوم':day===2?'يومين':day+' يوم');
+}
+function presenceHTML(x){
+ if(isOnline(x))return '<span class="presence online"><span class="dot"></span>متصل الآن</span>';
+ const t=x.lastSeen||x.lastLogin;
+ return '<span class="presence offline"><span class="dot"></span>'+(t?'آخر ظهور '+agoText(t):'لم يدخل بعد')+'</span>';
+}
+function onlineCount(){return db.members.filter(isOnline).length}
 function logoSVG(size){return `<svg width="${size}" height="${size}" viewBox="0 0 100 100" aria-label="شعار الكنيسة"><circle cx="50" cy="50" r="47" fill="#fff" stroke="#1e7a46" stroke-width="4"/><path d="M50 14v34M36 27h28" stroke="#1e7a46" stroke-width="7" stroke-linecap="round"/><path d="M22 62c9-6 19-6 28 0 9-6 19-6 28 0v16c-9-6-19-6-28 0-9-6-19-6-28 0z" fill="none" stroke="#1e7a46" stroke-width="4" stroke-linejoin="round"/><path d="M50 62v16" stroke="#1e7a46" stroke-width="3"/></svg>`}
 function sundays(month){const[y,m]=month.split('-').map(Number);const out=[];const d=new Date(y,m-1,1);while(d.getMonth()===m-1){if(d.getDay()===0)out.push(y+'-'+String(m).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'));d.setDate(d.getDate()+1)}return out}
 function ensureSchedule(){const dates=sundays(db.schedule.month);const old={};db.schedule.rows.forEach(r=>old[r.date]=r.assignments);db.schedule.rows=dates.map(date=>({date:date,assignments:old[date]||{}}))}
@@ -114,9 +132,9 @@ function bindAuth(){
   await syncFromRemote(true);
   const codeEl=document.getElementById('loginCode'),pinEl=document.getElementById('loginPin');
   if(codeEl)codeEl.value=code;if(pinEl)pinEl.value=pin;
-  if(db.pastor&&db.pastor.code===code&&db.pastor.pin===pin){db.pastor.lastLogin=new Date().toISOString();db.session={type:'pastor'};await save();stack=[{screen:'home'}];render();toast('أهلًا بك، تم الدخول بنجاح.');return}
+  if(db.pastor&&db.pastor.code===code&&db.pastor.pin===pin){db.pastor.lastLogin=new Date().toISOString();db.pastor.lastSeen=db.pastor.lastLogin;db.session={type:'pastor'};await save();stack=[{screen:'home'}];render();toast('أهلًا بك، تم الدخول بنجاح.');return}
   const mem=db.members.find(x=>x.code===code&&x.pin===pin);
-  if(mem){const now=new Date().toISOString();if(!mem.joinedAt)mem.joinedAt=now;mem.lastLogin=now;db.session={type:'member',id:mem.id};await save();stack=[{screen:'home'}];render();toast('أهلًا بك، تم الدخول بنجاح.');return}
+  if(mem){const now=new Date().toISOString();if(!mem.joinedAt)mem.joinedAt=now;mem.lastLogin=now;mem.lastSeen=now;db.session={type:'member',id:mem.id};await save();stack=[{screen:'home'}];render();toast('أهلًا بك، تم الدخول بنجاح.');return}
   setBusy(login,false);
   const err2=document.getElementById('authErr');if(err2)err2.textContent='رقم التعريف أو الرمز غير صحيح. تأكد وحاول مجددًا.';
   toast('لم يتم الدخول: رقم التعريف أو الرمز غير صحيح.','err');
@@ -129,7 +147,7 @@ function bindAuth(){
   await syncFromRemote(true);
   if(db.pastor){render(true);toast('يوجد حساب راعٍ من قبل، ادخل برقمك ورمزك.','warn');return}
   const now=new Date().toISOString();
-  db.pastor={name:name,code:code,pin:pin,joinedAt:now,lastLogin:now};db.session={type:'pastor'};
+  db.pastor={name:name,code:code,pin:pin,joinedAt:now,lastLogin:now,lastSeen:now};db.session={type:'pastor'};
   const ok=await save();stack=[{screen:'home'}];render();
   toast(ok?'تم إنشاء حساب الراعي بنجاح.':'حُفظ على الجهاز، وستتم المزامنة عند عودة الاتصال.',ok?'ok':'warn');
  };
@@ -170,8 +188,9 @@ function notificationsHTML(){
  ${isPastor()?`<button class="danger small" data-del-notif="${n.id}" aria-label="حذف الإشعار">حذف</button>`:''}</div>`).join(''):'<p class="empty">لا إشعارات بعد.</p>'}`;
 }
 function membersHTML(){
- return `<h2>الأعضاء (${db.members.length})</h2><button class="primary" id="addMember">إضافة عضو</button>
+ return `<h2>الأعضاء (${db.members.length})</h2><p class="note"><span class="presence online"><span class="dot"></span>متصل الآن: ${onlineCount()}</span></p><button class="primary" id="addMember">إضافة عضو</button>
  ${db.members.map(x=>`<div class="card"><div class="row"><b>${esc(x.name)}</b><span class="badge ${x.joinedAt?'green':'gray'}">${x.joinedAt?'منضم':'لم ينضم بعد'}</span></div>
+ <div class="sub">${presenceHTML(x)}</div>
  <div class="sub">رقم التعريف: ${esc(x.code)} · الرمز: ${esc(x.pin)}</div>
  <div class="sub">الخدمات: ${x.services.length?x.services.map(esc).join('، '):'—'}</div>
  <div class="row"><button class="small" data-edit="${x.id}">تعديل</button><button class="danger small" data-del="${x.id}" aria-label="حذف العضو">حذف</button></div></div>`).join('')||'<p class="empty">لا أعضاء بعد.</p>'}`;
@@ -190,13 +209,15 @@ function memberFormHTML(id){
 function joinedHTML(){
  const joined=db.members.filter(x=>x.joinedAt),notYet=db.members.filter(x=>!x.joinedAt);
  const card=x=>`<div class="card"><div class="row"><b>${esc(x.name)}</b><span class="badge ${x.joinedAt?'green':'gray'}">${x.joinedAt?'منضم':'لم ينضم بعد'}</span></div>
+ <div class="sub">${presenceHTML(x)}</div>
  <div class="sub">رقم التعريف: ${esc(x.code)}</div>
  <div class="sub">أول دخول: ${fmtDate(x.joinedAt)} · آخر دخول: ${fmtDate(x.lastLogin)}</div>
  <div class="sub">الخدمات: ${x.services.length?x.services.map(esc).join('، '):'—'}</div></div>`;
  return `<h2>المنضمون</h2>
  <div class="stats"><div class="card stat"><b>${db.members.length}</b><span>مسجّل</span></div>
  <div class="card stat"><b>${joined.length}</b><span>انضم ودخل</span></div>
- <div class="card stat"><b>${notYet.length}</b><span>لم ينضم بعد</span></div></div>
+ <div class="card stat"><b>${notYet.length}</b><span>لم ينضم بعد</span></div>
+ <div class="card stat"><b>${onlineCount()}</b><span>متصل الآن</span></div></div>
  <h3>انضموا فعليًا (${joined.length})</h3>${joined.map(card).join('')||'<p class="empty">لا أحد بعد.</p>'}
  <h3>مسجّلون ولم ينضموا بعد (${notYet.length})</h3>${notYet.map(card).join('')||'<p class="empty">الكل انضم.</p>'}`;
 }
@@ -224,7 +245,7 @@ function bind(cur){
   const dup=db.members.find(x=>x.code===code&&x.id!==cur.id)||(db.pastor&&db.pastor.code===code);
   if(dup){err.textContent='رقم التعريف مستعمل من قبل.';toast('رقم التعريف مستعمل من قبل.','err');return}
   if(cur.id){const x=db.members.find(m=>m.id===cur.id);Object.assign(x,{name:name,code:code,pin:pin,services:services})}
-  else db.members.push({id:uid(),name:name,code:code,pin:pin,services:services,joinedAt:null,lastLogin:null});
+  else db.members.push({id:uid(),name:name,code:code,pin:pin,services:services,joinedAt:null,lastLogin:null,lastSeen:null});
   await saveAndReport(saveM,cur.id?'تم حفظ تعديل العضو.':'تمت إضافة العضو بنجاح.');back();
  };
  const month=document.getElementById('monthInput');
@@ -245,7 +266,7 @@ function bind(cur){
   else document.getElementById('installNote').textContent='من قائمة المتصفح اختر «تثبيت التطبيق» أو «إضافة إلى الشاشة الرئيسية».';
  };
  const out=document.getElementById('logoutBtn');
- if(out)out.onclick=()=>{db.session=null;try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){}stack=[{screen:'home'}];render()};
+ if(out)out.onclick=async()=>{const m=me();if(m){m.lastSeen=new Date(Date.now()-61000).toISOString();await save()}db.session=null;try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){}stack=[{screen:'home'}];render()};
 }
 async function syncFromRemote(force){
  if(pushPending||dirty){if(dirty&&!pushPending)pushRemote();if(!force)return}
@@ -259,6 +280,28 @@ async function syncFromRemote(force){
   render(true);
  }
 }
+let heartbeatBusy=false;
+async function heartbeat(){
+ // نبضة حضور كل 20 ثانية: نجلب أحدث نسخة أولًا وندمجها حتى لا نمسح تعديلات غيرنا،
+ // ثم نحدّث lastSeen الخاص بنا فقط وندفع. إن كان هناك حفظ جارٍ نتخطى هذه الدورة.
+ if(!db.session||heartbeatBusy||pushPending||dirty)return;
+ heartbeatBusy=true;
+ try{
+  const remote=await pullRemote();
+  if(!remote||remote.pastor===undefined)return;
+  if((remote._rev||0)>=(db._rev||0)){
+   const session=db.session;
+   db=Object.assign(seed(),remote);db.session=session;
+  }
+  const m=me();if(!m)return;
+  m.lastSeen=new Date().toISOString();
+  try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){}
+  await save();
+ }catch(e){/* الحضور غير حرج: تُعاد المحاولة في النبضة التالية */}
+ finally{heartbeatBusy=false}
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)heartbeat()});
 render();
 syncFromRemote();
 setInterval(()=>{const cur=stack[stack.length-1];if(cur.screen!=='memberForm')syncFromRemote()},15000);
+setInterval(heartbeat,20000);
