@@ -1,5 +1,5 @@
 const KEY='at-jesus-feet-v1';
-const APP_VERSION=2; // بصمة الإصدار الظاهرة: تزداد واحدًا مع كل تحديث
+const APP_VERSION=3; // بصمة الإصدار الظاهرة: تزداد واحدًا مع كل تحديث
 const APP_MARK='B.C.H'; // Baptist Church Homs
 function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d/g,d=>'٠١٢٣٤٥٦٧٨٩'[d])+' · '+APP_MARK}
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}</footer>`}
