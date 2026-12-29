@@ -1,4 +1,8 @@
 const KEY='at-jesus-feet-v1';
+const APP_VERSION=1; // بصمة الإصدار الظاهرة: تزداد واحدًا مع كل تحديث
+const APP_MARK='B.C.H'; // Baptist Church Homs
+function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d/g,d=>'٠١٢٣٤٥٦٧٨٩'[d])+' · '+APP_MARK}
+function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}</footer>`}
 const SB_URL='https://ucswynbqdrugqgumtgrr.supabase.co';
 const SB_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVjc3d5bmJxZHJ1Z3FndW10Z3JyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTg0NjE1NzIsImV4cCI6MjExNDAzNzU3Mn0.ERFtZsNO4AD-8KttgETq3PsefvR33DeHHguaPqN3mAI';
 const ROW_ID='at-jesus-feet';
@@ -594,11 +598,11 @@ function render(preserve){
  if(!m){
   if(db.session){db.session=null;persist()}
   top.innerHTML='';navEl.innerHTML='';
-  app.innerHTML=!authGate?gateHTML():(authGate==='pastor'&&!db.pastor)?setupHTML():loginHTML(authGate);
+  app.innerHTML=(!authGate?gateHTML():(authGate==='pastor'&&!db.pastor)?setupHTML():loginHTML(authGate))+versionFooterHTML();
   bindAuth();restoreInputs(savedInputs);return;
  }
  const cur=stack[stack.length-1];
- top.innerHTML=`<div class="brand">${logoSVG(52)}<div><div class="title">عند قدمي يسوع</div><div class="sub">${esc(churchName())}</div></div></div><div class="who"><div>${esc(m.name)}</div><span class="badge">${isPastor()?'الراعي':'عضو'}</span></div>`;
+ top.innerHTML=`<div class="brand">${logoSVG(52)}<div><div class="title">عند قدمي يسوع</div><div class="sub">${esc(churchName())}</div><div class="versionStamp">${versionStamp()}</div></div></div><div class="who"><div>${esc(m.name)}</div><span class="badge">${isPastor()?'الراعي':'عضو'}</span></div>`;
  const tabs=[['home','الخدمات'],['schedule','المناسبات'],['notifications','الإشعارات'],['gallery','صور وجداول']];
  if(isPastor())tabs.push(['members','الأعضاء'],['joined','المنضمون']);
  tabs.push(['settings','الإعدادات']);
@@ -616,10 +620,10 @@ function render(preserve){
  else if(cur.screen==='joined')html=isPastor()?joinedHTML():homeHTML();
  else if(cur.screen==='settings')html=settingsHTML();
  else html=homeHTML();
- app.innerHTML=pushBannerHTML()+html;bind(cur);bindPushButtons();restoreInputs(savedInputs);
+ app.innerHTML=pushBannerHTML()+html+versionFooterHTML();bind(cur);bindPushButtons();restoreInputs(savedInputs);
 }
 function backBtn(){return stack.length>1?`<button class="back" id="backBtn">→ رجوع</button>`:''}
-function authHeaderHTML(){return `${logoSVG(110)}<h1>عند قدمي يسوع</h1><p class="sub">${esc(churchName())}</p>`}
+function authHeaderHTML(){return `${logoSVG(110)}<h1>عند قدمي يسوع</h1><p class="sub">${esc(churchName())}</p><p class="versionStamp authVersion">${versionStamp()}</p>`}
 function gateHTML(){return `<div class="auth">${authHeaderHTML()}<h2>تنظيم خدمة الكنيسة</h2>
 <p class="note">اختر نوع الدخول:</p>
 <div class="gateOptions">

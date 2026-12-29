@@ -68,3 +68,7 @@ button:disabled{opacity:.55;cursor:wait}
 .galleryGrid{display:grid;grid-template-columns:1fr;gap:12px}
 .galleryItem img{width:100%;height:auto;border-radius:10px;display:block;margin-bottom:8px}
 @media(min-width:640px){.galleryGrid{grid-template-columns:1fr 1fr}}
+
+.versionStamp{color:#e8b93c;font-size:13px;font-weight:700;letter-spacing:.5px}
+.authVersion{margin:2px 0 0}
+.versionFooter{text-align:center;color:#8a94a6;font-size:14px;font-weight:700;padding:22px 0 6px;letter-spacing:.5px}
