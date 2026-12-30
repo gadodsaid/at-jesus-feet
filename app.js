@@ -1,5 +1,5 @@
 const KEY='at-jesus-feet-v1';
-const APP_VERSION=6; // بصمة الإصدار الظاهرة: تزداد واحدًا مع كل تحديث
+const APP_VERSION=7; // بصمة الإصدار الظاهرة: تزداد واحدًا مع كل تحديث
 const APP_MARK='B.C.H'; // Baptist Church Homs
 function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d/g,d=>'٠١٢٣٤٥٦٧٨٩'[d])+' · '+APP_MARK}
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}</footer>`}
@@ -97,7 +97,9 @@ const APPEARANCE_PALETTES=[
  {id:'olive',label:'الزيتوني والذهبي',primary:'#23402f',accent:'#c9a227'},
  {id:'burgundy',label:'العنابي والذهبي',primary:'#4a1630',accent:'#d9a441'},
  {id:'teal',label:'الفيروزي والذهبي',primary:'#073f45',accent:'#e0b84f'},
- {id:'purple',label:'البنفسجي والذهبي',primary:'#34235c',accent:'#e3b341'}
+ {id:'purple',label:'البنفسجي والذهبي',primary:'#34235c',accent:'#e3b341'},
+ {id:'blackgold',label:'نور المذبح · أسود وذهبي',desc:'هيبة الأسود وبريق الذهب',primary:'#090705',accent:'#d4af37',swatchPrimary:'linear-gradient(135deg,#000000,#211a10 58%,#6b4d12)',swatchAccent:'linear-gradient(135deg,#b8860b,#f4d878 52%,#c99700)'},
+ {id:'burgundywhite',label:'كرمة العهد · خمري وأبيض',desc:'عمق الخمري ونقاء الأبيض',primary:'#430b1b',accent:'#ffffff',swatchPrimary:'linear-gradient(135deg,#260612,#4d0d20 55%,#7a1e35)',swatchAccent:'linear-gradient(135deg,#ffffff,#f3d7de)'}
 ];
 function loadAppearance(){
  try{
@@ -138,8 +140,8 @@ function appearanceSettingsHTML(){
  </div>
  <div class="paletteGrid" role="group" aria-label="لوحات الألوان">
  ${APPEARANCE_PALETTES.map(p=>`<button class="paletteOption ${appearance.palette===p.id?'active':''}" data-appearance-palette="${p.id}" aria-pressed="${appearance.palette===p.id}">
-  <span class="paletteSwatch" aria-hidden="true"><span style="background:${p.primary}"></span><span style="background:${p.accent}"></span></span>
-  <span>${p.label}${appearance.palette===p.id?' ✓':''}</span>
+  <span class="paletteSwatch" aria-hidden="true"><span style="background:${p.swatchPrimary||p.primary}"></span><span style="background:${p.swatchAccent||p.accent}"></span></span>
+  <span class="paletteLabel"><span>${p.label}${appearance.palette===p.id?' ✓':''}</span>${p.desc?`<small>${p.desc}</small>`:''}</span>
  </button>`).join('')}
  </div></div>`;
 }
