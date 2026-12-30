@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - 'at-jesus-feet-pwa-v4.zip'
+      - '.github/workflows/unpack-v4.yml'
 permissions:
   contents: write
 jobs:
@@ -10,13 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Unpack and commit
+      - name: Diagnose fingerprint
         run: |
-          unzip -o at-jesus-feet-pwa-v4.zip
-          grep -q 'الإصدار ٤' index.html
-          rm at-jesus-feet-pwa-v4.zip .github/workflows/unpack-v4.yml
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -A
-          git commit -m 'نشر الإصدار ٤'
-          git push
+          mkdir -p /tmp/v4 && unzip -o at-jesus-feet-pwa-v4.zip -d /tmp/v4
+          grep -rn 'الإصدار' /tmp/v4 || true
+          grep -rnE 'v=[0-9]+|CACHE|VERSION|build' /tmp/v4/index.html /tmp/v4/sw.js /tmp/v4/README.md || true
