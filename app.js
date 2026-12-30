@@ -1,5 +1,5 @@
 const KEY='at-jesus-feet-v1';
-const APP_VERSION=5; // بصمة الإصدار الظاهرة: تزداد واحدًا مع كل تحديث
+const APP_VERSION=6; // بصمة الإصدار الظاهرة: تزداد واحدًا مع كل تحديث
 const APP_MARK='B.C.H'; // Baptist Church Homs
 function versionStamp(){return 'الإصدار '+String(APP_VERSION).replace(/\d/g,d=>'٠١٢٣٤٥٦٧٨٩'[d])+' · '+APP_MARK}
 function versionFooterHTML(){return `<footer class="versionFooter">${versionStamp()}</footer>`}
@@ -90,6 +90,60 @@ function setAuthError(msg){authError=msg;const e=document.getElementById('authEr
 const busyActions=new Set();
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;render(true)});
 function persist(){try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){}}
+/* ---------- مظهر التطبيق: فاتح/غامق ولوحات ألوان، محفوظ على الجهاز فقط ---------- */
+const APPEARANCE_KEY='at-jesus-feet-appearance-v1';
+const APPEARANCE_PALETTES=[
+ {id:'classic',label:'الكحلي والذهبي',primary:'#0b2440',accent:'#e8b93c'},
+ {id:'olive',label:'الزيتوني والذهبي',primary:'#23402f',accent:'#c9a227'},
+ {id:'burgundy',label:'العنابي والذهبي',primary:'#4a1630',accent:'#d9a441'},
+ {id:'teal',label:'الفيروزي والذهبي',primary:'#073f45',accent:'#e0b84f'},
+ {id:'purple',label:'البنفسجي والذهبي',primary:'#34235c',accent:'#e3b341'}
+];
+function loadAppearance(){
+ try{
+  const saved=JSON.parse(localStorage.getItem(APPEARANCE_KEY)||'{}');
+  return {
+   mode:saved&&saved.mode==='dark'?'dark':'light',
+   palette:APPEARANCE_PALETTES.some(p=>p.id===(saved&&saved.palette))?saved.palette:'classic'
+  };
+ }catch(e){return {mode:'light',palette:'classic'}}
+}
+let appearance=loadAppearance();
+function applyAppearance(save){
+ document.documentElement.dataset.theme=appearance.mode;
+ document.documentElement.dataset.palette=appearance.palette;
+ document.documentElement.style.colorScheme=appearance.mode;
+ const meta=document.querySelector('meta[name="theme-color"]');
+ if(meta){
+  let primary='';
+  try{primary=getComputedStyle(document.documentElement).getPropertyValue('--primary').trim()}catch(e){}
+  const palette=APPEARANCE_PALETTES.find(p=>p.id===appearance.palette);
+  meta.setAttribute('content',primary||(palette?palette.primary:'#0b2440'));
+ }
+ if(save){try{localStorage.setItem(APPEARANCE_KEY,JSON.stringify(appearance))}catch(e){}}
+}
+function setAppearance(patch){
+ appearance=Object.assign({},appearance,patch);
+ applyAppearance(true);
+ render(true);
+ const palette=APPEARANCE_PALETTES.find(p=>p.id===appearance.palette);
+ toast('حُفظ المظهر على هذا الجهاز: '+(appearance.mode==='dark'?'غامق':'فاتح')+' · '+(palette?palette.label:'')+'.');
+}
+function appearanceSettingsHTML(){
+ return `<div class="card"><h3>المظهر</h3>
+ <p class="note">اختر الوضع ولوحة الألوان. يُحفظ اختيارك على هذا الجهاز فقط.</p>
+ <div class="appearanceModes" role="group" aria-label="وضع المظهر">
+  <button class="appearanceMode ${appearance.mode==='light'?'active':''}" data-appearance-mode="light" aria-pressed="${appearance.mode==='light'}">☀ فاتح</button>
+  <button class="appearanceMode ${appearance.mode==='dark'?'active':''}" data-appearance-mode="dark" aria-pressed="${appearance.mode==='dark'}">☾ غامق</button>
+ </div>
+ <div class="paletteGrid" role="group" aria-label="لوحات الألوان">
+ ${APPEARANCE_PALETTES.map(p=>`<button class="paletteOption ${appearance.palette===p.id?'active':''}" data-appearance-palette="${p.id}" aria-pressed="${appearance.palette===p.id}">
+  <span class="paletteSwatch" aria-hidden="true"><span style="background:${p.primary}"></span><span style="background:${p.accent}"></span></span>
+  <span>${p.label}${appearance.palette===p.id?' ✓':''}</span>
+ </button>`).join('')}
+ </div></div>`;
+}
+applyAppearance(false);
 /* ---------- إشعارات OneSignal الفورية ---------- */
 const ONESIGNAL_APP_ID='3ff4f560-d425-4529-8902-74e48b778537';
 const PUSH_KEY_STORAGE='at-jesus-feet-onesignal-rest-key';
@@ -550,9 +604,9 @@ async function saveAndReport(btn,okText){
  toast(ok?okText:'حُفظ على الجهاز، وستتم المزامنة عند عودة الاتصال.',ok?'ok':'warn');
  return ok;
 }
-async function guard(key,btn,fn){
+async function guard(key,btn,fn,label){
  if(busyActions.has(key))return;
- busyActions.add(key);setBusy(btn,true);
+ busyActions.add(key);setBusy(btn,true,label);
  try{await fn()}finally{busyActions.delete(key);setBusy(btn,false)}
 }
 function me(){
@@ -1047,6 +1101,7 @@ function membersHTML(){
  ${db.pastor?`<div class="card"><div class="row"><b>${esc(db.pastor.name)}</b><span class="badge gold">الصفة: راعٍ</span></div><div class="sub">${presenceHTML(db.pastor)}</div><div class="sub">رقم التعريف: ${esc(db.pastor.code)}</div></div>`:''}
  ${db.members.length>5?searchBoxHTML():''}
  <button class="primary" id="addMember">إضافة شخص (راعٍ أو عضو)</button>
+ ${exportPdfButtonHTML()}
  ${db.members.map(x=>`<div class="card searchable" data-name="${esc(x.name)}"><div class="row"><b>${esc(x.name)}</b><span>${roleBadge(x)} <span class="badge ${x.joinedAt?'green':'gray'}">${x.joinedAt?'منضم':'لم ينضم بعد'}</span></span></div>
  <div class="sub">${presenceHTML(x)}</div>
  <div class="sub">رقم التعريف: ${esc(x.code)} · الرمز: ${esc(x.pin)}</div>
@@ -1091,16 +1146,121 @@ function joinedHTML(){
  <h3>انضموا فعليًا (${joined.length})</h3>${joined.map(card).join('')||'<p class="empty">لا أحد بعد.</p>'}
  <h3>مسجّلون ولم ينضموا بعد (${notYet.length})</h3>${notYet.map(card).join('')||'<p class="empty">الكل انضم.</p>'}`;
 }
+/* ---------- تصدير الخدمات والخدام PDF للراعي ---------- */
+function exportPdfButtonHTML(){
+ return `<button class="primary" data-export-pdf>تصدير الخدمات والخدام PDF</button>
+ <p class="note">يفتح نافذة الطباعة؛ اختر «حفظ بصيغة PDF». التقرير لا يتضمن أرقام التعريف أو الرموز الشخصية.</p>`;
+}
+function exportPeople(){
+ const people=[];
+ if(db.pastor)people.push(Object.assign({},db.pastor,{role:'pastor',services:[],isMainPastor:true}));
+ return people.concat(db.members.map(x=>Object.assign({},x,{isMainPastor:false})));
+}
+function exportRoleLabel(x){return x.isMainPastor?'راعٍ رئيسي':x.role==='pastor'?'راعٍ':'عضو'}
+function exportJoinedLabel(x){return x.isMainPastor||x.joinedAt?'منضم':'لم ينضم بعد'}
+function servicesPdfReportHTML(){
+ const people=exportPeople();
+ const joined=people.filter(x=>x.isMainPastor||x.joinedAt);
+ const notYet=people.filter(x=>!x.isMainPastor&&!x.joinedAt);
+ const sortedPeople=people.slice().sort((a,b)=>{
+  if(a.isMainPastor!==b.isMainPastor)return a.isMainPastor?-1:1;
+  return String(a.name||'').localeCompare(String(b.name||''),'ar');
+ });
+ let exportedAt='';
+ try{exportedAt=new Date().toLocaleString('ar-SY',{dateStyle:'full',timeStyle:'short'})}
+ catch(e){exportedAt=fmtDate(nowISO())}
+ const serviceRows=db.services.map(svc=>{
+  const servants=db.members.filter(x=>x.services.includes(svc.name))
+   .slice().sort((a,b)=>String(a.name||'').localeCompare(String(b.name||''),'ar'));
+  const names=servants.length?servants.map(x=>{
+   const notes=[];
+   if(x.role==='pastor')notes.push('راعٍ');
+   if(!x.joinedAt)notes.push('لم ينضم بعد');
+   return esc(x.name)+(notes.length?' <span class="printMuted">('+notes.join('، ')+')</span>':'');
+  }).join('، '):'<span class="printMuted">فارغة حاليًا</span>';
+  return `<tr><td><b>${esc(svc.name)}</b></td><td class="printCount">${servants.length}</td><td>${names}</td></tr>`;
+ }).join('');
+ const peopleRows=sortedPeople.map(x=>`<tr>
+  <td><b>${esc(x.name)}</b></td>
+  <td>${exportRoleLabel(x)}</td>
+  <td>${x.services&&x.services.length?x.services.map(esc).join('، '):'—'}</td>
+  <td>${exportJoinedLabel(x)}</td>
+ </tr>`).join('');
+ return `<div class="printHeader">
+   <img class="printLogo" src="icons/icon-512.png" alt="شعار الكنيسة">
+   <div><div class="printAppName">عند قدمي يسوع</div>
+   <div class="printChurch">${esc(churchName())}</div>
+   <h1>الخدمات والخدام</h1>
+   <div class="printMeta">تاريخ التصدير: ${esc(exportedAt)} · ${versionStamp()}</div></div>
+  </div>
+  <div class="printSummary">
+   <div><b>${db.services.length}</b><span>خدمة</span></div>
+   <div><b>${people.length}</b><span>خادمًا مسجّلًا</span></div>
+   <div><b>${joined.length}</b><span>منضمًا</span></div>
+   <div><b>${notYet.length}</b><span>لم ينضم بعد</span></div>
+  </div>
+  <h2>الخدمات وخدامها</h2>
+  ${db.services.length?`<table class="printTable"><thead><tr><th>الخدمة</th><th>عدد الخدام</th><th>الخدام</th></tr></thead><tbody>${serviceRows}</tbody></table>`:'<p class="printEmpty">لا خدمات مسجّلة بعد.</p>'}
+  <h2>الخدام وخدماتهم</h2>
+  ${people.length?`<table class="printTable"><thead><tr><th>الاسم</th><th>الصفة</th><th>الخدمات</th><th>حالة الانضمام</th></tr></thead><tbody>${peopleRows}</tbody></table>`:'<p class="printEmpty">لا خدام مسجّلين بعد.</p>'}
+  <p class="printFooter">تقرير داخلي لخدمة الكنيسة · ${versionStamp()}</p>`;
+}
+let printOriginalTitle=null;
+let printCleanupTimer=null;
+async function exportServicesPdf(){
+ if(!isPastor()){toast('تصدير PDF متاح للراعي فقط.','err');return}
+ const pulled=await syncFromRemote();
+ if(!isPastor()){toast('تصدير PDF متاح للراعي فقط.','err');render();return}
+ let report=document.getElementById('printReport');
+ if(!report){
+  report=document.createElement('section');
+  report.id='printReport';
+  report.setAttribute('aria-hidden','true');
+  document.body.appendChild(report);
+ }
+ report.innerHTML=servicesPdfReportHTML();
+ if(printOriginalTitle===null)printOriginalTitle=document.title;
+ document.title='الخدمات والخدام - '+churchName();
+ document.body.classList.add('printingReport');
+ const cleanup=()=>{
+  document.body.classList.remove('printingReport');
+  if(printOriginalTitle!==null)document.title=printOriginalTitle;
+  printOriginalTitle=null;
+  if(printCleanupTimer){clearTimeout(printCleanupTimer);printCleanupTimer=null}
+  window.removeEventListener('afterprint',cleanup);
+ };
+ window.addEventListener('afterprint',cleanup);
+ const logo=report.querySelector('.printLogo');
+ if(logo&&!logo.complete){
+  await Promise.race([
+   new Promise(resolve=>{logo.onload=resolve;logo.onerror=resolve}),
+   new Promise(resolve=>setTimeout(resolve,1200))
+  ]);
+ }
+ toast(pulled.ok
+  ?'اختر «حفظ بصيغة PDF» في نافذة الطباعة.'
+  :'لا اتصال الآن؛ سيُصدَّر أحدث ما هو محفوظ على هذا الجهاز. اختر «حفظ بصيغة PDF».',
+  pulled.ok?'ok':'warn');
+ if(printCleanupTimer)clearTimeout(printCleanupTimer);
+ printCleanupTimer=setTimeout(cleanup,120000);
+ setTimeout(()=>{
+  try{window.print()}
+  catch(e){cleanup();toast('تعذّر فتح الطباعة على هذا الجهاز. جرّب من متصفح Chrome.','err')}
+ },80);
+}
 function settingsHTML(){
  const m=me();
  const standalone=window.matchMedia&&window.matchMedia('(display-mode: standalone)').matches;
  return `<h2>الإعدادات</h2><div class="card"><b>${esc(m.name)}</b><div class="sub">الصفة: ${isPastor()?'راعٍ':'عضو'} · رقم التعريف: ${esc(m.code)}</div>
  ${!isPastor()?`<div class="sub">خدماتي: ${m.services.length?m.services.map(esc).join('، '):'—'}</div>`:''}
  <div class="sub">${presenceHTML(m)}</div></div>
+ ${appearanceSettingsHTML()}
  ${pushSettingsHTML()}
  ${isPastor()?`<div class="card"><h3>إعدادات التطبيق (للراعي)</h3>
  <label>اسم الكنيسة<input id="churchNameInput" maxlength="80" value="${esc(churchName())}"></label>
- <button class="primary" id="saveChurchNameBtn">حفظ اسم الكنيسة</button></div>`:''}
+ <button class="primary" id="saveChurchNameBtn">حفظ اسم الكنيسة</button>
+ <h3>تصدير المعلومات</h3>
+ ${exportPdfButtonHTML()}</div>`:''}
  <div class="card"><h3>تغيير الرمز الشخصي</h3>
  <label>الرمز الحالي<input id="curPin" type="password" maxlength="30" autocomplete="current-password"></label>
  <label>الرمز الجديد<input id="newPin" type="password" maxlength="30" autocomplete="new-password"></label>
@@ -1136,6 +1296,11 @@ async function deleteService(svc,btn){
  return true;
 }
 function bind(cur){
+ document.querySelectorAll('[data-appearance-mode]').forEach(el=>el.onclick=()=>setAppearance({mode:el.dataset.appearanceMode==='dark'?'dark':'light'}));
+ document.querySelectorAll('[data-appearance-palette]').forEach(el=>el.onclick=()=>{
+  if(APPEARANCE_PALETTES.some(p=>p.id===el.dataset.appearancePalette))setAppearance({palette:el.dataset.appearancePalette});
+ });
+ document.querySelectorAll('[data-export-pdf]').forEach(el=>el.onclick=()=>guard('exportPdf',el,exportServicesPdf,'جارٍ تجهيز PDF…'));
  const b=document.getElementById('backBtn');if(b)b.onclick=back;
  document.querySelectorAll('[data-service]').forEach(el=>el.onclick=()=>nav('service',{name:el.dataset.service}));
  const addSvcBtn=document.getElementById('addServiceBtn');

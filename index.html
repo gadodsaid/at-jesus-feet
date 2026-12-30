@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ar" dir="rtl">
+<html lang="ar" dir="rtl" data-theme="light" data-palette="classic">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -14,13 +14,28 @@
 <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
 <link rel="icon" type="image/png" sizes="16x16" href="icons/favicon-16.png">
 <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png">
-<link rel="stylesheet" href="styles.css?v=15">
+<script>
+(function(){
+ try{
+  var saved=JSON.parse(localStorage.getItem('at-jesus-feet-appearance-v1')||'{}');
+  var palettes=['classic','olive','burgundy','teal','purple'];
+  var mode=saved&&saved.mode==='dark'?'dark':'light';
+  document.documentElement.dataset.theme=mode;
+  document.documentElement.dataset.palette=palettes.indexOf(saved&&saved.palette)>=0?saved.palette:'classic';
+  document.documentElement.style.colorScheme=mode;
+  var colors={classic:'#0b2440',olive:'#23402f',burgundy:'#4a1630',teal:'#073f45',purple:'#34235c'};
+  var meta=document.querySelector('meta[name="theme-color"]');
+  if(meta)meta.setAttribute('content',colors[document.documentElement.dataset.palette]);
+ }catch(e){}
+})();
+</script>
+<link rel="stylesheet" href="styles.css?v=16">
 </head>
 <body>
 <header id="topbar"></header>
 <main id="app"></main>
 <nav id="bottomnav"></nav>
 <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
-<script src="app.js?v=15"></script>
+<script src="app.js?v=16"></script>
 </body>
 </html>
