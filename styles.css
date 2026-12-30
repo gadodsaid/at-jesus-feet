@@ -214,3 +214,16 @@ button:disabled{opacity:.55;cursor:wait}
  .printEmpty{color:#687386;border:1px dashed #cfc6ad;border-radius:10px;padding:14px;text-align:center}
  .printFooter{text-align:center;color:#687386;font-size:12.5px;border-top:1px solid #ddd5c2;margin-top:22px;padding-top:10px}
 }
+
+/* لوحة تحديث التطبيق على الشاشة الرئيسية */
+.appUpdatePanel{background:var(--surface-gradient);border:1px solid var(--border);border-radius:16px;padding:14px 16px;margin:10px 0;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;color:var(--text)}
+.appUpdateText{display:flex;flex-direction:column;gap:3px;min-width:min(100%,280px);flex:1}
+.appUpdateText b{font-size:19px}.appUpdateText span{color:var(--muted);font-size:15px}
+.appUpdateStatus{font-weight:800;color:var(--text)!important}
+.appUpdate-latest,.appUpdate-updated{color:var(--success)!important}
+.appUpdate-available{color:var(--link)!important}
+.appUpdate-error{color:var(--danger)!important}
+.appUpdateChecked{font-size:13px!important}
+.appUpdateBtn{width:auto;margin:0;min-width:170px}
+@media(max-width:560px){.appUpdateBtn{width:100%}}
+
