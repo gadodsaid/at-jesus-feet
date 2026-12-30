@@ -307,9 +307,14 @@ export async function handleRelay(
   };
 
   if (!push.ok || !result.id || recipients === 0) {
-    const detail = recipients === 0
-      ? "قبلت خدمة الإشعارات الطلب لكن عدد المستلمين صفر: لا مشترك فوري مطابق ومرتبط بعد."
-      : Array.isArray(result.errors) ? result.errors.join("؛ ") : `HTTP ${push.status}`;
+    // OneSignal يرد HTTP 200 مع id فارغ وerrors ككائن invalid_aliases
+    // عند عدم وجود مشترك مطابق؛ هذا «لا مستلمين» لا نجاح ولا HTTP 200 مبهم.
+    const noRecipients = recipients === 0 || (push.ok && !result.id);
+    const detail = noRecipients
+      ? "لا مشترك فوري مطابق بعد: الإشعارات الفورية غير مفعّلة أو غير مرتبطة برقم التعريف على جهاز المستقبِل في هذه النسخة. فعّلها من زر تفعيل/إعادة تفعيل الإشعارات الفورية على ذلك الجهاز ثم أعد الإرسال."
+      : Array.isArray(result.errors) ? result.errors.join("؛ ")
+      : result.errors?.invalid_aliases ? "لا مشترك فوري مطابق بعد: الإشعارات الفورية غير مفعّلة أو غير مرتبطة برقم التعريف على جهاز المستقبِل في هذه النسخة."
+      : `HTTP ${push.status}`;
     await settle((r) => {
       if (r.status === "sent") return;
       r.status = "pending";
@@ -320,7 +325,7 @@ export async function handleRelay(
       r.lastError = detail;
       r._u = new Date().toISOString();
     });
-    return json({ ok: false, reason: recipients === 0 ? "no-recipients" : "onesignal", detail, recipients }, 502);
+    return json({ ok: false, reason: noRecipients ? "no-recipients" : "onesignal", detail, recipients }, 502);
   }
 
   await settle((r) => {
